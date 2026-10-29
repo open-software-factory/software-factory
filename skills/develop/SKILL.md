@@ -1,6 +1,6 @@
 ---
 name: develop
-description: Develop one provided work item into reviewable pull requests.
+description: Use this skill when a caller provides one work item and run id to develop into reviewable pull requests.
 ---
 
 # Develop one provided work item
