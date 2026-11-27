@@ -16,22 +16,15 @@ const MIN_LEN: usize = 8;
 const CODE_HOST_TOKENS: &[&str] = &["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"];
 
 /// Every string leaf of a JSON login file, which is where an agent such as
-/// opencode keeps its provider key.
-fn login_values() -> Vec<String> {
-    let Some(home) = crate::reviewers::real_home() else {
-        return Vec::new();
-    };
-    login_values_in(&home)
-}
-
-/// Same as `login_values`, for the given home, so a test can supply one
-/// without changing the process's own home directory.
+/// opencode keeps its provider key. The caller supplies the home, so a test
+/// can use a temporary one.
 fn login_values_in(home: &Path) -> Vec<String> {
     agents::AGENTS
         .iter()
         .filter_map(|agent| agent.review.as_ref())
         .flat_map(|review| review.login_paths.iter())
-        .filter_map(|path| std::fs::read_to_string(home.join(path)).ok())
+        .filter_map(|path| std::fs::read(home.join(path)).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .flat_map(|text| json_leaves(&text))
         .filter(|value| value.len() >= MIN_LEN)
         .collect()
@@ -71,6 +64,10 @@ const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 /// [`agents::AGENTS`] and of the code-host token variables that are set here.
 #[must_use]
 pub fn held() -> Vec<String> {
+    held_in(crate::reviewers::real_home().as_deref())
+}
+
+fn held_in(real_home: Option<&Path>) -> Vec<String> {
     let provider = agents::AGENTS
         .iter()
         .filter_map(|a| a.review.as_ref())
@@ -80,7 +77,9 @@ pub fn held() -> Vec<String> {
         .filter_map(|name| std::env::var(name).ok())
         .filter(|value| value.len() >= MIN_LEN)
         .collect();
-    values.extend(login_values());
+    if let Some(home) = real_home {
+        values.extend(login_values_in(home));
+    }
     values.sort_unstable();
     values.dedup();
     values
@@ -292,15 +291,37 @@ mod tests {
     }
 
     #[test]
-    fn a_non_utf8_login_file_is_skipped_without_panicking() {
+    fn held_includes_a_login_file_value() {
+        let home = crate::test_support::TempDir::new("osf-secret-held-login");
+        let path = home.join(".codex/auth.json");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir creates");
+        std::fs::write(&path, "{\"key\":\"sk-held-12345678\"}").expect("login file writes");
+        let values = held_in(Some(&home));
+        assert!(
+            values.iter().any(|value| value == "sk-held-12345678"),
+            "held() carries a login-file value into the scrub list: {values:?}"
+        );
+    }
+
+    #[test]
+    fn a_non_utf8_byte_does_not_hide_the_other_login_values() {
         let home = crate::test_support::TempDir::new("osf-secret-login-bytes");
         let path = home.join(".codex/auth.json");
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir creates");
-        std::fs::write(&path, [0xff_u8, 0xfe, b'{', b'}']).expect("login file writes");
+        std::fs::write(
+            &path,
+            [
+                b"{\"key\":\"sk-secret-12345678\",\"bad\":\"".as_slice(),
+                &[0xff_u8],
+                b"\"}",
+            ]
+            .concat(),
+        )
+        .expect("login file writes");
         let values = login_values_in(&home);
         assert!(
-            values.is_empty(),
-            "a login file that is not UTF-8 contributes no value and does not panic: {values:?}"
+            values.iter().any(|value| value == "sk-secret-12345678"),
+            "a bad byte does not hide the other values: {values:?}"
         );
     }
 }

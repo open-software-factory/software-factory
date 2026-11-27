@@ -2373,9 +2373,10 @@ fn a_kept_should_fix_fails_the_push() {
         &home,
         &["review", "run", "--base", "origin/main"],
     );
-    assert!(
-        !output.status.success(),
-        "a should-fix finding fails the gate: stdout: {}\nstderr: {}",
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a should-fix finding fails the gate as a finding, not a could-not-run: stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );

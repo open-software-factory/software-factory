@@ -201,6 +201,17 @@ pub enum RoundKind {
     CouldNotRun,
 }
 
+impl RoundKind {
+    /// The exit code this kind gives before any round budget applies.
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::Pass => 0,
+            Self::Findings => 1,
+            Self::CouldNotRun => 2,
+        }
+    }
+}
+
 impl RoundCounts {
     fn path(root: &Path) -> Result<PathBuf, String> {
         Self::path_in(root, crate::journal::state_dir())

@@ -470,7 +470,11 @@ default is 1800 seconds. When it runs out, `osf` stops every running lens
 and records every waiting lens as could-not-run, and the reason names
 `total_timeout_seconds`. `osf` refuses a `timeout_seconds` or
 `total_timeout_seconds` above 86400 seconds (24 hours) and names the
-setting. `osf` checks the cost ceiling before it starts each lens. No
+setting. `in_sandbox_rounds` is how many failed finding rounds a push may
+spend before it proceeds with the findings recorded, and its default is 3.
+`could_not_run_rounds` is how many could-not-run rounds it may spend before
+it stops with a message, and its default is 3; that limit never becomes a
+pass. `osf` checks the cost ceiling before it starts each lens. No
 reviewer reports spend yet, so only a ceiling of 0 stops lenses today. A
 failure on one lens, including a provider rate limit, does not stop the
 other lenses. A panic in one lens is recorded as could-not-run for that
@@ -483,6 +487,8 @@ does not matter.
 concurrency = 8
 timeout_seconds = 1800
 total_timeout_seconds = 1800
+in_sandbox_rounds = 3
+could_not_run_rounds = 3
 ```
 
 `osf review reduce` treats every saved file as input to check. It checks

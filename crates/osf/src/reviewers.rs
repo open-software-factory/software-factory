@@ -122,8 +122,9 @@ impl Reviewer {
     /// no credential variable is set and every login path is missing, the
     /// reviewer cannot answer, and no retry can change that: a missing key
     /// or login is deterministic. `None` means a named credential is set, a
-    /// login file exists, the reviewer is templated, or it names neither a
-    /// credential variable nor a login path.
+    /// login file exists, the reviewer is templated, it names neither a
+    /// credential variable nor a login path, or the home is unknown so the
+    /// login files cannot be judged.
     #[must_use]
     pub fn missing_credentials(&self, real_home: Option<&Path>) -> Option<String> {
         if self.templated {
@@ -1036,6 +1037,7 @@ mod tests {
 
     #[test]
     fn a_set_credential_variable_alone_passes_the_preflight() {
+        let _env = crate::test_support::serial();
         std::env::set_var("OSF_TEST_PREFLIGHT_SET", "value");
         let mut r = reviewer("preflight", vec!["true"]);
         r.credential_env = vec!["OSF_TEST_PREFLIGHT_SET".to_string()];
@@ -1057,12 +1059,33 @@ mod tests {
 
     #[test]
     fn an_empty_credential_variable_is_treated_as_unset() {
+        let _env = crate::test_support::serial();
         std::env::set_var("OSF_TEST_PREFLIGHT_EMPTY", "");
         let mut r = reviewer("preflight", vec!["true"]);
         r.credential_env = vec!["OSF_TEST_PREFLIGHT_EMPTY".to_string()];
         let home = crate::test_support::TempDir::new("osf-reviewers-preflight-empty");
         assert!(r.missing_credentials(Some(home.as_ref())).is_some());
         std::env::remove_var("OSF_TEST_PREFLIGHT_EMPTY");
+    }
+
+    #[test]
+    fn a_credential_variable_is_judged_when_the_home_is_unknown() {
+        let mut r = reviewer("preflight", vec!["true"]);
+        r.credential_env = vec!["OSF_TEST_PREFLIGHT_NOHOME".to_string()];
+        r.login_paths = vec![".nope/auth.json".to_string()];
+        let reason = r
+            .missing_credentials(None)
+            .expect("the variable is still judged");
+        assert!(reason.contains("OSF_TEST_PREFLIGHT_NOHOME"), "{reason}");
+        assert!(!reason.contains(".nope/auth.json"), "{reason}");
+    }
+
+    #[test]
+    fn login_paths_alone_are_unknown_when_the_home_is_unknown() {
+        let mut r = reviewer("preflight", vec!["true"]);
+        r.credential_env = Vec::new();
+        r.login_paths = vec![".nope/auth.json".to_string()];
+        assert_eq!(r.missing_credentials(None), None);
     }
 
     #[test]

@@ -2455,12 +2455,7 @@ fn finish_review(
 /// The exit code a review's verdict and kept findings give before any
 /// round budget applies.
 fn review_base(verdict: reducer::Verdict, blocking: bool) -> u8 {
-    match verdict {
-        reducer::Verdict::Pass if blocking => 1,
-        reducer::Verdict::Pass => 0,
-        reducer::Verdict::Fail => 1,
-        reducer::Verdict::CouldNotRun => 2,
-    }
+    round_kind(verdict, blocking).exit_code()
 }
 
 /// The round a review result spends. A could-not-run verdict spends the

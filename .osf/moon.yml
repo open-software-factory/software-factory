@@ -151,4 +151,4 @@ tasks:
     inputs: ['/**/*.rs', '/**/*.md', '/.osf/review-lenses/**/*', '@group(ignored-dirs)', '$OSF_FILES_HASH', '$OSF_WORK_ITEM', '/.osf/out/work-item.txt']
     outputs: ['/.osf/out/review.sarif']
     tags: [osf-pre-push, osf-slot-review]
-    options: { runFromWorkspaceRoot: true, shell: false }
+    options: { runFromWorkspaceRoot: true, shell: false, cache: false }

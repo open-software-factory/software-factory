@@ -828,6 +828,7 @@ mod tests {
 
     #[test]
     fn a_missing_work_item_file_falls_back_to_the_environment() {
+        let _env = crate::test_support::serial();
         std::env::set_var("OSF_WORK_ITEM", "## Done when\n- one\n");
         let sources = Sources {
             root: Path::new("."),
