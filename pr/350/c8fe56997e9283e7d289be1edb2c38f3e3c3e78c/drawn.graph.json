@@ -1,0 +1,337 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "graph",
+  "generatedAt": "2026-11-27T23:24:08.114Z",
+  "title": "Work tracker config moves to its own file",
+  "summary": "The work tracker settings can now live in a dedicated `work_tracker.toml` at the repository root. `work_tracker_config` tries that file first and falls back to the `[work_tracker]` table in `osf.toml`, so repositories can migrate at their own pace; this repository migrates itself by adding `work_tracker.toml` and documenting the precedence.",
+  "lenses": [
+    "architecture"
+  ],
+  "provenance": {
+    "repo": {
+      "owner": "open-software-factory",
+      "name": "software-factory",
+      "host": "github.com"
+    },
+    "base": {
+      "sha": "448e2899035301712ce2dd77a0f5b9618b0b2eb5",
+      "ref": "448e2899035301712ce2dd77a0f5b9618b0b2eb5"
+    },
+    "head": {
+      "sha": "c8fe56997e9283e7d289be1edb2c38f3e3c3e78c",
+      "ref": "c8fe56997e9283e7d289be1edb2c38f3e3c3e78c"
+    },
+    "pullRequest": {
+      "number": 350,
+      "url": "https://github.com/open-software-factory/software-factory/pull/350"
+    },
+    "generator": {
+      "name": "pr-lens-cli",
+      "version": "0.13.0",
+      "model": "deepseek-chat"
+    }
+  },
+  "lanes": [
+    {
+      "id": "config-files",
+      "label": "Repository config files",
+      "subtitle": "TOML on disk",
+      "order": 0,
+      "summary": "The files a repository keeps at its root: the general `osf.toml` and the new dedicated tracker file."
+    },
+    {
+      "id": "osf-crate",
+      "label": "osf crate",
+      "subtitle": "Rust config loader",
+      "order": 1,
+      "summary": "The library that reads those files and hands typed config to the rest of the system."
+    },
+    {
+      "id": "consumers",
+      "label": "Consumers",
+      "subtitle": "Jobs and CLI",
+      "order": 2,
+      "summary": "The code paths that ask for a work tracker config and act on it."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "work-tracker-toml",
+      "label": "work_tracker.toml",
+      "kind": "config",
+      "delta": "added",
+      "lane": "config-files",
+      "subtitle": "[work_tracker] table",
+      "summary": "New dedicated file holding the `[work_tracker]` table. Tried first by the loader; this repository's copy points at project 4 with `skip_status = \"Done\"`.",
+      "files": [
+        {
+          "path": "work_tracker.toml",
+          "startLine": 1,
+          "endLine": 7
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "osf-toml",
+      "label": "osf.toml",
+      "kind": "config",
+      "delta": "modified",
+      "lane": "config-files",
+      "subtitle": "general repo config",
+      "summary": "Still the home of `[agents]` and friends, and still a valid fallback home for `[work_tracker]`. The diff only adds a trailing newline here.",
+      "files": [
+        {
+          "path": "osf.toml",
+          "startLine": 50,
+          "endLine": 53
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "work-tracker-config-fn",
+      "label": "work_tracker_config()",
+      "kind": "function",
+      "delta": "modified",
+      "lane": "osf-crate",
+      "subtitle": "fn work_tracker_config(root: &Path)",
+      "summary": "Now loops over `work_tracker.toml` then `osf.toml`, skipping files that are missing or lack the table, and returns the first table it can deserialize. `None` means neither file has one.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 295,
+          "endLine": 320
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "config-consts",
+      "label": "Config file name constants",
+      "kind": "module",
+      "delta": "modified",
+      "lane": "osf-crate",
+      "subtitle": "REPO_CONFIG_FILE, WORK_TRACKER_CONFIG_FILE",
+      "summary": "Adds `WORK_TRACKER_CONFIG_FILE = \"work_tracker.toml\"` beside the existing `osf.toml` constant, naming the two candidates the loader tries.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 16,
+          "endLine": 24
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "work-tracker-config-type",
+      "label": "WorkTrackerConfig",
+      "kind": "module",
+      "delta": "unchanged",
+      "lane": "osf-crate",
+      "subtitle": "owner, project_number, status_field, skip_status",
+      "summary": "The deserialized shape of the table. Unchanged by this diff; both files must produce this same type.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs"
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "config-tests",
+      "label": "work_tracker_config tests",
+      "kind": "test",
+      "delta": "added",
+      "lane": "osf-crate",
+      "subtitle": "3 new cases",
+      "summary": "Covers the dedicated file alone, the dedicated file winning over `osf.toml`, and an empty dedicated file falling back to `osf.toml`.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 1836,
+          "endLine": 1885
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "develop-job",
+      "label": "develop job",
+      "kind": "job",
+      "delta": "unchanged",
+      "lane": "consumers",
+      "subtitle": "reads Ready item, reports state",
+      "summary": "The job that reads one Ready work item and writes its state and recap. It is the reason the tracker config exists; its call site is unchanged.",
+      "files": [
+        {
+          "path": "docs/development.md",
+          "startLine": 291,
+          "endLine": 305
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "work-tracker-cli",
+      "label": "osf work-tracker CLI",
+      "kind": "app",
+      "delta": "unchanged",
+      "lane": "consumers",
+      "subtitle": "ready / report subcommands",
+      "summary": "The command surface documented alongside the config; it consumes the same `WorkTrackerConfig` and needs no change.",
+      "files": [
+        {
+          "path": "docs/development.md",
+          "startLine": 307,
+          "endLine": 310
+        }
+      ],
+      "badges": []
+    }
+  ],
+  "edges": [
+    {
+      "id": "work-tracker-toml-to-fn",
+      "from": "work-tracker-toml",
+      "to": "work-tracker-config-fn",
+      "kind": "data",
+      "delta": "added",
+      "label": "tried first",
+      "emphasis": "hero",
+      "animated": false,
+      "summary": "The new file is the first candidate the loader reads; its table wins whenever present.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 303,
+          "endLine": 306
+        }
+      ]
+    },
+    {
+      "id": "osf-toml-to-fn",
+      "from": "osf-toml",
+      "to": "work-tracker-config-fn",
+      "kind": "data",
+      "delta": "modified",
+      "label": "fallback",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "`osf.toml` is now the second candidate: consulted only when the dedicated file is missing or has no `[work_tracker]` table.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 303,
+          "endLine": 306
+        }
+      ]
+    },
+    {
+      "id": "consts-to-fn",
+      "from": "config-consts",
+      "to": "work-tracker-config-fn",
+      "kind": "dependency",
+      "delta": "added",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The loader builds its candidate paths from the two file-name constants.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 303,
+          "endLine": 306
+        }
+      ]
+    },
+    {
+      "id": "fn-to-type",
+      "from": "work-tracker-config-fn",
+      "to": "work-tracker-config-type",
+      "kind": "call",
+      "delta": "unchanged",
+      "label": "try_into",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The chosen table is deserialized into `WorkTrackerConfig`; the shape is untouched.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 313,
+          "endLine": 316
+        }
+      ]
+    },
+    {
+      "id": "tests-to-fn",
+      "from": "config-tests",
+      "to": "work-tracker-config-fn",
+      "kind": "call",
+      "delta": "added",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Three new tests pin the precedence and fallback behaviour of the loader.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 1836,
+          "endLine": 1885
+        }
+      ]
+    },
+    {
+      "id": "develop-to-fn",
+      "from": "develop-job",
+      "to": "work-tracker-config-fn",
+      "kind": "call",
+      "delta": "unchanged",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The develop job asks the loader for the tracker config; it is unaware which file supplied it.",
+      "files": [
+        {
+          "path": "docs/development.md",
+          "startLine": 291,
+          "endLine": 305
+        }
+      ]
+    },
+    {
+      "id": "cli-to-fn",
+      "from": "work-tracker-cli",
+      "to": "work-tracker-config-fn",
+      "kind": "call",
+      "delta": "unchanged",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The CLI subcommands resolve the same config through the same loader.",
+      "files": [
+        {
+          "path": "docs/development.md",
+          "startLine": 307,
+          "endLine": 310
+        }
+      ]
+    }
+  ],
+  "flows": [],
+  "stats": {
+    "filesChanged": 4,
+    "additions": 89,
+    "deletions": 19,
+    "chips": []
+  },
+  "views": [
+    {
+      "id": "config-resolution",
+      "title": "Work tracker config resolution",
+      "lens": "architecture",
+      "summary": "How a repository's tracker settings reach the develop job and CLI, and where the new dedicated file sits in that path.",
+      "scope": {
+        "kind": "all"
+      },
+      "defaultOpen": true,
+      "children": []
+    }
+  ]
+}

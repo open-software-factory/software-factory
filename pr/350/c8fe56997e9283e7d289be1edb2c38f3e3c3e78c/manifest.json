@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "render-manifest",
+  "graph": {
+    "headSha": "c8fe56997e9283e7d289be1edb2c38f3e3c3e78c",
+    "contentHash": "e6c622799de577a051b435feade7cffb"
+  },
+  "renderer": {
+    "name": "@coldtea/pr-lens-renderer",
+    "version": "0.3.6"
+  },
+  "assets": [
+    {
+      "id": "config-resolution-light",
+      "lens": "architecture",
+      "theme": "light",
+      "view": "config-resolution",
+      "mediaType": "image/svg+xml",
+      "contentHash": "cb03d8c32f5a34a27d8d897707c6a7f9",
+      "bytes": 13706,
+      "width": 1284,
+      "height": 418,
+      "animated": false,
+      "path": "config-resolution-light-cb03d8c32f5a34a27d8d897707c6a7f9.svg"
+    },
+    {
+      "id": "config-resolution-dark",
+      "lens": "architecture",
+      "theme": "dark",
+      "view": "config-resolution",
+      "mediaType": "image/svg+xml",
+      "contentHash": "996675ddd3747f79f3c417ac4d7695d6",
+      "bytes": 13853,
+      "width": 1284,
+      "height": 418,
+      "animated": false,
+      "path": "config-resolution-dark-996675ddd3747f79f3c417ac4d7695d6.svg"
+    }
+  ]
+}
