@@ -1,0 +1,553 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "graph",
+  "generatedAt": "2026-11-27T23:14:31.407Z",
+  "title": "Fail-closed pre-push review with round budgets",
+  "summary": "The pre-push review stops being advisory. `--warn-only` is removed outright (CLI bumps to 0.2.0), and `osf review run` now fails a push on a kept must-fix or should-fix finding, or on a review that could not run. Two new `[review]` budgets — `in_sandbox_rounds` and `could_not_run_rounds`, three each — are counted per worktree in the journal state directory, so a builder cannot edit them; a pass clears them, a findings round lets the push through once past its limit, and a could-not-run streak ends blocked with a message rather than becoming a pass. A credential preflight now decides a reviewer with no key and no login file before any worker starts, login-file values join the secret scrub list, the work item can arrive via `OSF_WORK_ITEM`, osf's own untracked `.osf/` output is excluded from risk assessment, and the pull-request workflow no longer re-runs on a description edit.",
+  "lenses": [
+    "architecture"
+  ],
+  "provenance": {
+    "repo": {
+      "owner": "open-software-factory",
+      "name": "software-factory",
+      "host": "github.com"
+    },
+    "base": {
+      "sha": "448e2899035301712ce2dd77a0f5b9618b0b2eb5",
+      "ref": "448e2899035301712ce2dd77a0f5b9618b0b2eb5"
+    },
+    "head": {
+      "sha": "fe9211226a8f60fd4bfbcc5414201f0bd508a920",
+      "ref": "fe9211226a8f60fd4bfbcc5414201f0bd508a920"
+    },
+    "pullRequest": {
+      "number": 353,
+      "url": "https://github.com/open-software-factory/software-factory/pull/353"
+    },
+    "generator": {
+      "name": "pr-lens-cli",
+      "version": "0.13.0",
+      "model": "deepseek-chat"
+    }
+  },
+  "lanes": [
+    {
+      "id": "builder-workspace",
+      "label": "Builder workspace",
+      "subtitle": "pre-push, inside the develop container",
+      "order": 0,
+      "summary": "The agent's own worktree and the moon tasks that run there. This is where the review now gates a push."
+    },
+    {
+      "id": "osf-cli",
+      "label": "osf CLI",
+      "subtitle": "crates/osf",
+      "order": 1,
+      "summary": "The command surface: argument parsing, exit-code policy, the review run itself, and the config it reads."
+    },
+    {
+      "id": "journal-state",
+      "label": "Journal state",
+      "subtitle": "outside the worktree",
+      "order": 2,
+      "summary": "State the builder cannot edit: the per-worktree round counters and the journal."
+    },
+    {
+      "id": "ci-review",
+      "label": "CI review",
+      "subtitle": "base-branch workflow",
+      "order": 3,
+      "summary": "The pull-request review that remains the merge authority, and the external providers it calls."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "builder-agent",
+      "label": "Builder agent",
+      "kind": "other",
+      "delta": "unchanged",
+      "lane": "builder-workspace",
+      "subtitle": "develop job",
+      "summary": "The coding agent that implements the change and pushes. It has a shell in its own workspace, which is why the pre-push gate can only gate the push, never the merge.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "moon-review-task",
+      "label": "moon `review` task",
+      "kind": "job",
+      "delta": "modified",
+      "lane": "builder-workspace",
+      "subtitle": "osf review run --if-enabled",
+      "summary": "Now runs fail-closed with no `--warn-only`, passes `--work-item .osf/out/work-item.txt`, adds the work item file and `$OSF_WORK_ITEM` to its inputs, and disables the task cache so a changed work item cannot reuse a review.",
+      "files": [
+        {
+          "path": ".osf/moon.yml",
+          "startLine": 139,
+          "endLine": 154
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "work-item-file",
+      "label": ".osf/out/work-item.txt",
+      "kind": "other",
+      "delta": "added",
+      "lane": "builder-workspace",
+      "subtitle": "caller-written body",
+      "summary": "The work item body the caller writes before the push. Its presence as a task input means a changed work item invalidates the cached review.",
+      "files": [
+        {
+          "path": ".osf/moon.yml",
+          "startLine": 148,
+          "endLine": 148
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "review-run-cmd",
+      "label": "review run / reduce",
+      "kind": "function",
+      "delta": "modified",
+      "lane": "osf-cli",
+      "subtitle": "review_run_exit_code, finish_review",
+      "summary": "`--warn-only` is gone from both subcommands. `finish_review` now computes a base exit code from the verdict plus kept findings, and for `review run` applies the round budget before returning; `review reduce` never spends the budget.",
+      "files": [
+        {
+          "path": "crates/osf/src/main.rs",
+          "startLine": 2250,
+          "endLine": 2470
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "round-budget",
+      "label": "round_allows_push",
+      "kind": "function",
+      "delta": "added",
+      "lane": "osf-cli",
+      "subtitle": "RoundKind, RoundCounts",
+      "summary": "The pre-push budget. A pass clears the counts; a findings round increments and allows the push once past `in_sandbox_rounds`; a could-not-run round increments and returns an error naming the limit once past `could_not_run_rounds`.",
+      "files": [
+        {
+          "path": "crates/osf/src/review_run.rs",
+          "startLine": 182,
+          "endLine": 310
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "review-config",
+      "label": "[review] config",
+      "kind": "config",
+      "delta": "modified",
+      "lane": "osf-cli",
+      "subtitle": "in_sandbox_rounds, could_not_run_rounds",
+      "summary": "Two new positive-integer settings, defaulting to 3 each, refused at zero or with a wrong type. The whole-run default drops from 2700 to 1800 seconds.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 226,
+          "endLine": 240
+        },
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 377,
+          "endLine": 400
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "credential-preflight",
+      "label": "missing_credentials",
+      "kind": "function",
+      "delta": "added",
+      "lane": "osf-cli",
+      "subtitle": "Reviewer preflight",
+      "summary": "Decides before any worker starts whether a reviewer has no way to sign in: no non-empty credential variable and no existing login path. Templated reviewers and reviewers with no read-only mode are not judged. A reviewer that fails is recorded as could-not-run for every lens.",
+      "files": [
+        {
+          "path": "crates/osf/src/reviewers.rs",
+          "startLine": 118,
+          "endLine": 165
+        },
+        {
+          "path": "crates/osf/src/review_run.rs",
+          "startLine": 863,
+          "endLine": 915
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "work-item-reader",
+      "label": "read_work_item",
+      "kind": "function",
+      "delta": "modified",
+      "lane": "osf-cli",
+      "subtitle": "review_context",
+      "summary": "Falls back to `OSF_WORK_ITEM` when no path is given, or when the given path is missing; any other read error stays an error. Text from the environment is always the body, never the saved-JSON form.",
+      "files": [
+        {
+          "path": "crates/osf/src/review_context.rs",
+          "startLine": 261,
+          "endLine": 300
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "secret-scrubber",
+      "label": "secret_values::held",
+      "kind": "function",
+      "delta": "modified",
+      "lane": "osf-cli",
+      "subtitle": "login-file leaves",
+      "summary": "Now also collects every string leaf of the agents' JSON login files under the real home, so a provider key kept in an auth file is scrubbed from review output like an environment variable.",
+      "files": [
+        {
+          "path": "crates/osf/src/secret_values.rs",
+          "startLine": 18,
+          "endLine": 85
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "changeset-risk",
+      "label": "changeset_risk",
+      "kind": "function",
+      "delta": "modified",
+      "lane": "osf-cli",
+      "subtitle": "untracked filter",
+      "summary": "Untracked paths under `.osf/` are dropped before they count as changed files, so osf's own review output cannot raise the risk tier or change which lenses the next round selects.",
+      "files": [
+        {
+          "path": "crates/osf/src/changeset_risk.rs",
+          "startLine": 259,
+          "endLine": 272
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "round-counts-store",
+      "label": "review-rounds/*.json",
+      "kind": "datastore",
+      "delta": "added",
+      "lane": "journal-state",
+      "subtitle": "keyed by worktree path",
+      "summary": "One counter file per worktree, named by the sha256 of the canonical worktree path, under the journal state directory. Outside the worktree, so the builder cannot edit the count that decides whether a push proceeds.",
+      "files": [
+        {
+          "path": "crates/osf/src/review_run.rs",
+          "startLine": 205,
+          "endLine": 245
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "journal",
+      "label": "journal state dir",
+      "kind": "datastore",
+      "delta": "unchanged",
+      "lane": "journal-state",
+      "subtitle": "osf journal",
+      "summary": "The existing journal store. The round counters live beneath it, which is what makes them un-editable from the worktree.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "review-workflow",
+      "label": "review.yml",
+      "kind": "job",
+      "delta": "modified",
+      "lane": "ci-review",
+      "subtitle": "pull_request_target",
+      "summary": "No longer triggers on `edited`: a description edit alone does not start another review. The merge authority is unchanged.",
+      "files": [
+        {
+          "path": ".github/workflows/review.yml",
+          "startLine": 13,
+          "endLine": 17
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "review-check",
+      "label": "review-check workflow",
+      "kind": "job",
+      "delta": "unchanged",
+      "lane": "ci-review",
+      "subtitle": "run + reduce",
+      "summary": "The reusable base-branch workflow that runs each reviewer and then reduces the answers. Its reduce step now fails on a kept should-fix finding as well as a must-fix one, and never spends the pre-push budget.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "reviewer-provider",
+      "label": "Reviewer provider",
+      "kind": "external",
+      "delta": "unchanged",
+      "lane": "ci-review",
+      "subtitle": "claude, opencode, codex",
+      "summary": "The model providers the reviewers call. A missing credential here is now detected before a worker starts rather than after a timeout.",
+      "files": [],
+      "badges": []
+    }
+  ],
+  "edges": [
+    {
+      "id": "builder-pushes-through-task",
+      "from": "builder-agent",
+      "to": "moon-review-task",
+      "kind": "call",
+      "delta": "modified",
+      "label": "git push",
+      "emphasis": "hero",
+      "animated": false,
+      "summary": "The push now runs the review fail-closed: a kept finding or a could-not-run review stops it.",
+      "files": [
+        {
+          "path": ".osf/moon.yml",
+          "startLine": 146,
+          "endLine": 147
+        }
+      ]
+    },
+    {
+      "id": "task-reads-work-item",
+      "from": "moon-review-task",
+      "to": "work-item-file",
+      "kind": "data",
+      "delta": "added",
+      "label": "--work-item",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The task names the work item file, and lists it and `$OSF_WORK_ITEM` as inputs so a changed body cannot reuse a cached review.",
+      "files": []
+    },
+    {
+      "id": "task-invokes-run",
+      "from": "moon-review-task",
+      "to": "review-run-cmd",
+      "kind": "call",
+      "delta": "modified",
+      "label": "osf review run",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "No `--warn-only`; the exit code is now the gate.",
+      "files": []
+    },
+    {
+      "id": "run-reads-config",
+      "from": "review-run-cmd",
+      "to": "review-config",
+      "kind": "data",
+      "delta": "modified",
+      "label": "round limits",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "`finish_review` loads `[review]` to get the two round limits before applying the budget.",
+      "files": []
+    },
+    {
+      "id": "run-applies-budget",
+      "from": "review-run-cmd",
+      "to": "round-budget",
+      "kind": "call",
+      "delta": "added",
+      "label": "round_allows_push",
+      "emphasis": "hero",
+      "animated": false,
+      "summary": "The one place the pre-push exit code is softened: past the findings limit the push proceeds, past the could-not-run limit it stops with a message.",
+      "files": []
+    },
+    {
+      "id": "budget-reads-counts",
+      "from": "round-budget",
+      "to": "round-counts-store",
+      "kind": "data",
+      "delta": "added",
+      "label": "load / save / clear",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Counters are read, incremented and cleared per worktree.",
+      "files": []
+    },
+    {
+      "id": "counts-live-in-journal",
+      "from": "round-counts-store",
+      "to": "journal",
+      "kind": "dependency",
+      "delta": "added",
+      "label": "state dir",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The counter files sit under the journal state directory, outside the worktree.",
+      "files": []
+    },
+    {
+      "id": "run-preflights-reviewer",
+      "from": "review-run-cmd",
+      "to": "credential-preflight",
+      "kind": "call",
+      "delta": "added",
+      "label": "before any worker",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "A reviewer with no key and no login file is recorded as could-not-run for every lens and no process starts.",
+      "files": []
+    },
+    {
+      "id": "run-reads-work-item",
+      "from": "review-run-cmd",
+      "to": "work-item-reader",
+      "kind": "call",
+      "delta": "modified",
+      "label": "OSF_WORK_ITEM fallback",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The work item body can arrive from the environment when the file is absent.",
+      "files": []
+    },
+    {
+      "id": "run-scrubs-secrets",
+      "from": "review-run-cmd",
+      "to": "secret-scrubber",
+      "kind": "call",
+      "delta": "modified",
+      "label": "held()",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Login-file values join the scrub list before any reviewer output is printed or posted.",
+      "files": []
+    },
+    {
+      "id": "run-assesses-risk",
+      "from": "review-run-cmd",
+      "to": "changeset-risk",
+      "kind": "call",
+      "delta": "modified",
+      "label": "assess",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Risk assessment now ignores untracked `.osf/` output, so a review round cannot change the next round's lens selection.",
+      "files": []
+    },
+    {
+      "id": "workflow-calls-check",
+      "from": "review-workflow",
+      "to": "review-check",
+      "kind": "call",
+      "delta": "unchanged",
+      "label": "reusable workflow",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Unchanged: the base-branch workflow still calls the reusable review-check workflow.",
+      "files": []
+    },
+    {
+      "id": "check-calls-provider",
+      "from": "review-check",
+      "to": "reviewer-provider",
+      "kind": "http",
+      "delta": "unchanged",
+      "label": "provider API",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Each reviewer job calls its own provider with only its own key.",
+      "files": []
+    }
+  ],
+  "flows": [],
+  "stats": {
+    "filesChanged": 26,
+    "additions": 1164,
+    "deletions": 118,
+    "chips": [
+      {
+        "label": "--warn-only",
+        "value": "removed",
+        "tone": "removed"
+      },
+      {
+        "label": "Round budgets",
+        "value": "2 new",
+        "tone": "added"
+      },
+      {
+        "label": "Whole-run default",
+        "value": "2700s → 1800s",
+        "tone": "modified"
+      },
+      {
+        "label": "CLI version",
+        "value": "0.1.0 → 0.2.0",
+        "tone": "modified"
+      }
+    ]
+  },
+  "views": [
+    {
+      "id": "review-gate",
+      "title": "The pre-push review gate",
+      "lens": "architecture",
+      "summary": "How a push now reaches an exit code: the moon task, the CLI, the round budget and the journal state it reads.",
+      "scope": {
+        "kind": "all"
+      },
+      "defaultOpen": true,
+      "children": []
+    },
+    {
+      "id": "reviewer-startup",
+      "title": "Reviewer startup and secrets",
+      "lens": "architecture",
+      "summary": "What decides whether a reviewer starts at all, and what is scrubbed from what it says.",
+      "scope": {
+        "kind": "selection",
+        "lanes": [],
+        "nodes": [
+          "review-run-cmd",
+          "credential-preflight",
+          "secret-scrubber",
+          "work-item-reader",
+          "reviewer-provider"
+        ],
+        "edges": [],
+        "flows": []
+      },
+      "defaultOpen": false,
+      "children": [
+        {
+          "id": "ci-authority",
+          "title": "The CI review that still decides the merge",
+          "lens": "architecture",
+          "summary": "The pull-request workflow and the reusable check it calls, unchanged in shape but no longer re-run on a description edit.",
+          "scope": {
+            "kind": "selection",
+            "lanes": [],
+            "nodes": [
+              "review-workflow",
+              "review-check",
+              "reviewer-provider"
+            ],
+            "edges": [],
+            "flows": []
+          },
+          "defaultOpen": false,
+          "children": []
+        }
+      ]
+    }
+  ]
+}

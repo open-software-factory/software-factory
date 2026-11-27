@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "render-manifest",
+  "graph": {
+    "headSha": "fe9211226a8f60fd4bfbcc5414201f0bd508a920",
+    "contentHash": "eda7f34c2ce3bc0fa8bc0bbf01c8c1ac"
+  },
+  "renderer": {
+    "name": "@coldtea/pr-lens-renderer",
+    "version": "0.3.6"
+  },
+  "assets": [
+    {
+      "id": "review-gate-light",
+      "lens": "architecture",
+      "theme": "light",
+      "view": "review-gate",
+      "mediaType": "image/svg+xml",
+      "contentHash": "ee351d74a262c1a5601115e557921b18",
+      "bytes": 24918,
+      "width": 1708,
+      "height": 760,
+      "animated": false,
+      "path": "review-gate-light-ee351d74a262c1a5601115e557921b18.svg"
+    },
+    {
+      "id": "review-gate-dark",
+      "lens": "architecture",
+      "theme": "dark",
+      "view": "review-gate",
+      "mediaType": "image/svg+xml",
+      "contentHash": "a32a41d2c3d4d10989b90ece409a6be7",
+      "bytes": 25212,
+      "width": 1708,
+      "height": 760,
+      "animated": false,
+      "path": "review-gate-dark-a32a41d2c3d4d10989b90ece409a6be7.svg"
+    },
+    {
+      "id": "reviewer-startup-light",
+      "lens": "architecture",
+      "theme": "light",
+      "view": "reviewer-startup",
+      "mediaType": "image/svg+xml",
+      "contentHash": "d9edd245648b114c9c294efd983171ac",
+      "bytes": 9406,
+      "width": 880,
+      "height": 418,
+      "animated": false,
+      "path": "reviewer-startup-light-d9edd245648b114c9c294efd983171ac.svg"
+    },
+    {
+      "id": "reviewer-startup-dark",
+      "lens": "architecture",
+      "theme": "dark",
+      "view": "reviewer-startup",
+      "mediaType": "image/svg+xml",
+      "contentHash": "dcc9da93589b5747cd0fa4bdc2c0ae31",
+      "bytes": 9509,
+      "width": 880,
+      "height": 418,
+      "animated": false,
+      "path": "reviewer-startup-dark-dcc9da93589b5747cd0fa4bdc2c0ae31.svg"
+    },
+    {
+      "id": "ci-authority-light",
+      "lens": "architecture",
+      "theme": "light",
+      "view": "ci-authority",
+      "mediaType": "image/svg+xml",
+      "contentHash": "05b896626e55d6f6a84b1d3e78187af5",
+      "bytes": 6349,
+      "width": 436,
+      "height": 418,
+      "animated": false,
+      "path": "ci-authority-light-05b896626e55d6f6a84b1d3e78187af5.svg"
+    },
+    {
+      "id": "ci-authority-dark",
+      "lens": "architecture",
+      "theme": "dark",
+      "view": "ci-authority",
+      "mediaType": "image/svg+xml",
+      "contentHash": "31162c139c70e5ffde121d1c2ffce3bf",
+      "bytes": 6395,
+      "width": 436,
+      "height": 418,
+      "animated": false,
+      "path": "ci-authority-dark-31162c139c70e5ffde121d1c2ffce3bf.svg"
+    }
+  ]
+}
