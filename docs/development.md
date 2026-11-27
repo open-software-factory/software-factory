@@ -302,6 +302,8 @@ project_number = 4
 
 The Status field needs the 'Ready' status option, plus In progress, In review, Blocked, Failed and Done. `skip_status` defaults to `Done`. Set it to an empty string to read Done items too.
 
+The dedicated file is tried first, and an `osf.toml` `[work_tracker]` table is the fallback. Once a repository has `work_tracker.toml`, remove the old table from `osf.toml`: the dedicated file wins, and a second copy only drifts.
+
 ```sh
 osf work-tracker ready --limit 1 --format json
 osf work-tracker report <item> --state in-review --recap recap.md
