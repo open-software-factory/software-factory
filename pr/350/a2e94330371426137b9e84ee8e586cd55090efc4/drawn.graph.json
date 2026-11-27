@@ -1,0 +1,416 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "graph",
+  "generatedAt": "2026-11-27T22:50:49.771Z",
+  "title": "Dedicated work_tracker.toml for the develop job",
+  "summary": "The work tracker settings move out of the shared osf.toml into their own work_tracker.toml at the repository root. work_tracker_config() now prefers that dedicated file and falls back to osf.toml when it is absent, so existing repositories keep working while the general config readers no longer have to tolerate a [work_tracker] table. A new test pins the dedicated-file path, and this repository's own tracker settings (owner open-software-factory, project 4) move into the new file.",
+  "lenses": [
+    "architecture",
+    "data-flow"
+  ],
+  "provenance": {
+    "repo": {
+      "owner": "open-software-factory",
+      "name": "software-factory",
+      "host": "github.com"
+    },
+    "base": {
+      "sha": "448e2899035301712ce2dd77a0f5b9618b0b2eb5",
+      "ref": "448e2899035301712ce2dd77a0f5b9618b0b2eb5"
+    },
+    "head": {
+      "sha": "a2e94330371426137b9e84ee8e586cd55090efc4",
+      "ref": "a2e94330371426137b9e84ee8e586cd55090efc4"
+    },
+    "pullRequest": {
+      "number": 350,
+      "url": "https://github.com/open-software-factory/software-factory/pull/350"
+    },
+    "generator": {
+      "name": "pr-lens-cli",
+      "version": "0.13.0",
+      "model": "deepseek-chat"
+    }
+  },
+  "lanes": [
+    {
+      "id": "config-files",
+      "label": "Config files on disk",
+      "subtitle": "repository root",
+      "order": 0,
+      "summary": "The TOML files a run reads from the repository root."
+    },
+    {
+      "id": "osf-core",
+      "label": "osf crate",
+      "subtitle": "config loading",
+      "order": 1,
+      "summary": "The Rust config module that resolves paths and deserializes tables."
+    },
+    {
+      "id": "consumers",
+      "label": "Consumers",
+      "subtitle": "jobs and callers",
+      "order": 2,
+      "summary": "The code that asks for a work tracker config and acts on it."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "work-tracker-toml",
+      "label": "work_tracker.toml",
+      "kind": "config",
+      "delta": "added",
+      "lane": "config-files",
+      "subtitle": "[work_tracker] table",
+      "summary": "New dedicated file holding the GitHub Project the develop job reads and reports to. Preferred over osf.toml whenever it exists.",
+      "files": [
+        {
+          "path": "work_tracker.toml",
+          "startLine": 1,
+          "endLine": 7
+        }
+      ],
+      "badges": [
+        "new file"
+      ]
+    },
+    {
+      "id": "osf-toml",
+      "label": "osf.toml",
+      "kind": "config",
+      "delta": "modified",
+      "lane": "config-files",
+      "subtitle": "general repo config",
+      "summary": "The shared repository config. It no longer carries the [work_tracker] table for this repository; the only diff here is a trailing newline. It remains the fallback source for work tracker settings.",
+      "files": [
+        {
+          "path": "osf.toml",
+          "startLine": 50,
+          "endLine": 53
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "work-tracker-config-fn",
+      "label": "work_tracker_config()",
+      "kind": "function",
+      "delta": "modified",
+      "lane": "osf-core",
+      "subtitle": "fn work_tracker_config(root: &Path)",
+      "summary": "Resolves the config path: uses work_tracker.toml when it is a file, otherwise falls back to osf.toml, then reads and deserializes the [work_tracker] table.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 297,
+          "endLine": 306
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "config-constants",
+      "label": "Config file name constants",
+      "kind": "module",
+      "delta": "modified",
+      "lane": "osf-core",
+      "subtitle": "REPO_CONFIG_FILE, WORK_TRACKER_CONFIG_FILE",
+      "summary": "Adds WORK_TRACKER_CONFIG_FILE = \"work_tracker.toml\" beside the existing REPO_CONFIG_FILE constant.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 19,
+          "endLine": 19
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "work-tracker-config-type",
+      "label": "WorkTrackerConfig",
+      "kind": "module",
+      "delta": "unchanged",
+      "lane": "osf-core",
+      "subtitle": "owner, project_number, status_field, skip_status",
+      "summary": "The deserialized shape of the [work_tracker] table. Unchanged by this diff; both files must match it.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs"
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "dedicated-file-test",
+      "label": "work_tracker_config_reads_the_dedicated_file",
+      "kind": "test",
+      "delta": "added",
+      "lane": "osf-core",
+      "subtitle": "#[test]",
+      "summary": "Writes a work_tracker.toml into a temp dir and asserts owner and project_number are read from it.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 1831,
+          "endLine": 1845
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "develop-job",
+      "label": "develop job",
+      "kind": "job",
+      "delta": "unchanged",
+      "lane": "consumers",
+      "subtitle": "reads one Ready item",
+      "summary": "The job that reads a work item with the 'Ready' status and writes its state and recap back to the GitHub Project.",
+      "files": [
+        {
+          "path": "docs/development.md",
+          "startLine": 291,
+          "endLine": 293
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "github-project",
+      "label": "GitHub Project",
+      "kind": "external",
+      "delta": "unchanged",
+      "lane": "consumers",
+      "subtitle": "owner open-software-factory, project 4",
+      "summary": "The external project board the develop job reads items from and reports state to.",
+      "files": [],
+      "badges": []
+    }
+  ],
+  "edges": [
+    {
+      "id": "work-tracker-toml-to-fn",
+      "from": "work-tracker-toml",
+      "to": "work-tracker-config-fn",
+      "kind": "data",
+      "delta": "added",
+      "label": "preferred path",
+      "emphasis": "hero",
+      "animated": false,
+      "summary": "When work_tracker.toml exists it is the file read for the [work_tracker] table.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 298,
+          "endLine": 303
+        }
+      ]
+    },
+    {
+      "id": "osf-toml-to-fn",
+      "from": "osf-toml",
+      "to": "work-tracker-config-fn",
+      "kind": "data",
+      "delta": "modified",
+      "label": "fallback path",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "osf.toml is still read when no dedicated file is present, preserving existing repositories.",
+      "files": [
+        {
+          "path": "crates/osf/src/config.rs",
+          "startLine": 301,
+          "endLine": 305
+        }
+      ]
+    },
+    {
+      "id": "constants-to-fn",
+      "from": "config-constants",
+      "to": "work-tracker-config-fn",
+      "kind": "dependency",
+      "delta": "added",
+      "label": "WORK_TRACKER_CONFIG_FILE",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The function joins the new constant onto the repository root.",
+      "files": []
+    },
+    {
+      "id": "fn-to-type",
+      "from": "work-tracker-config-fn",
+      "to": "work-tracker-config-type",
+      "kind": "dependency",
+      "delta": "unchanged",
+      "label": "deserialize [work_tracker]",
+      "emphasis": "normal",
+      "animated": false,
+      "files": []
+    },
+    {
+      "id": "test-to-fn",
+      "from": "dedicated-file-test",
+      "to": "work-tracker-config-fn",
+      "kind": "call",
+      "delta": "added",
+      "label": "asserts owner/project_number",
+      "emphasis": "normal",
+      "animated": false,
+      "files": []
+    },
+    {
+      "id": "develop-job-to-fn",
+      "from": "develop-job",
+      "to": "work-tracker-config-fn",
+      "kind": "call",
+      "delta": "unchanged",
+      "label": "loads tracker config",
+      "emphasis": "normal",
+      "animated": false,
+      "files": []
+    },
+    {
+      "id": "develop-job-to-github-project",
+      "from": "develop-job",
+      "to": "github-project",
+      "kind": "http",
+      "delta": "unchanged",
+      "label": "read Ready item, write state",
+      "emphasis": "normal",
+      "animated": false,
+      "files": []
+    }
+  ],
+  "flows": [
+    {
+      "id": "resolve-work-tracker-config",
+      "title": "Resolving the work tracker config",
+      "summary": "How a caller gets a WorkTrackerConfig after the change: the dedicated file wins, osf.toml is the fallback.",
+      "delta": "modified",
+      "participants": [
+        {
+          "node": "develop-job"
+        },
+        {
+          "node": "work-tracker-config-fn"
+        },
+        {
+          "node": "work-tracker-toml",
+          "label": "work_tracker.toml"
+        },
+        {
+          "node": "osf-toml",
+          "label": "osf.toml"
+        }
+      ],
+      "messages": [
+        {
+          "id": "request-config",
+          "from": "develop-job",
+          "to": "work-tracker-config-fn",
+          "label": "work_tracker_config(root)",
+          "kind": "sync",
+          "delta": "unchanged",
+          "animated": true,
+          "files": []
+        },
+        {
+          "id": "probe-dedicated",
+          "from": "work-tracker-config-fn",
+          "to": "work-tracker-toml",
+          "label": "is_file()?",
+          "kind": "sync",
+          "delta": "added",
+          "animated": true,
+          "note": "The new branch: the dedicated file is checked first.",
+          "files": [
+            {
+              "path": "crates/osf/src/config.rs",
+              "startLine": 298,
+              "endLine": 300
+            }
+          ]
+        },
+        {
+          "id": "read-dedicated",
+          "from": "work-tracker-config-fn",
+          "to": "work-tracker-toml",
+          "label": "read_to_string",
+          "kind": "sync",
+          "delta": "added",
+          "animated": true,
+          "files": [
+            {
+              "path": "crates/osf/src/config.rs",
+              "startLine": 304,
+              "endLine": 304
+            }
+          ]
+        },
+        {
+          "id": "read-fallback",
+          "from": "work-tracker-config-fn",
+          "to": "osf-toml",
+          "label": "read_to_string (fallback)",
+          "kind": "sync",
+          "delta": "modified",
+          "animated": true,
+          "note": "Only taken when work_tracker.toml is absent.",
+          "files": [
+            {
+              "path": "crates/osf/src/config.rs",
+              "startLine": 301,
+              "endLine": 305
+            }
+          ]
+        },
+        {
+          "id": "return-config",
+          "from": "work-tracker-config-fn",
+          "to": "develop-job",
+          "label": "Option<WorkTrackerConfig>",
+          "kind": "return",
+          "delta": "unchanged",
+          "animated": true,
+          "files": []
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "filesChanged": 4,
+    "additions": 31,
+    "deletions": 3,
+    "chips": []
+  },
+  "views": [
+    {
+      "id": "config-resolution",
+      "title": "Config resolution",
+      "lens": "architecture",
+      "summary": "The config files, the loader that chooses between them, and the job that consumes the result.",
+      "scope": {
+        "kind": "all"
+      },
+      "defaultOpen": true,
+      "children": []
+    },
+    {
+      "id": "work-tracker-config-flow",
+      "title": "Work tracker config resolution",
+      "lens": "data-flow",
+      "summary": "Ordered steps of the new dedicated-file-first lookup.",
+      "scope": {
+        "kind": "selection",
+        "lanes": [],
+        "nodes": [],
+        "edges": [],
+        "flows": [
+          "resolve-work-tracker-config"
+        ]
+      },
+      "defaultOpen": false,
+      "children": []
+    }
+  ]
+}

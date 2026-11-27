@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "render-manifest",
+  "graph": {
+    "headSha": "a2e94330371426137b9e84ee8e586cd55090efc4",
+    "contentHash": "e279c5cf6460de69ea35dcc8038e230d"
+  },
+  "renderer": {
+    "name": "@coldtea/pr-lens-renderer",
+    "version": "0.3.6"
+  },
+  "assets": [
+    {
+      "id": "config-resolution-light",
+      "lens": "architecture",
+      "theme": "light",
+      "view": "config-resolution",
+      "mediaType": "image/svg+xml",
+      "contentHash": "11d728d568ebf8e4fd8359ba726d4d49",
+      "bytes": 14950,
+      "width": 1284,
+      "height": 418,
+      "animated": false,
+      "path": "config-resolution-light-11d728d568ebf8e4fd8359ba726d4d49.svg"
+    },
+    {
+      "id": "config-resolution-dark",
+      "lens": "architecture",
+      "theme": "dark",
+      "view": "config-resolution",
+      "mediaType": "image/svg+xml",
+      "contentHash": "b018eabd2a497ecbf772b291a0757960",
+      "bytes": 15111,
+      "width": 1284,
+      "height": 418,
+      "animated": false,
+      "path": "config-resolution-dark-b018eabd2a497ecbf772b291a0757960.svg"
+    },
+    {
+      "id": "work-tracker-config-flow-light",
+      "lens": "data-flow",
+      "theme": "light",
+      "view": "work-tracker-config-flow",
+      "mediaType": "image/svg+xml",
+      "contentHash": "a4f285f238ded76a202f647a61bc30b8",
+      "bytes": 11936,
+      "width": 1352,
+      "height": 337,
+      "animated": true,
+      "path": "work-tracker-config-flow-light-a4f285f238ded76a202f647a61bc30b8.svg"
+    },
+    {
+      "id": "work-tracker-config-flow-dark",
+      "lens": "data-flow",
+      "theme": "dark",
+      "view": "work-tracker-config-flow",
+      "mediaType": "image/svg+xml",
+      "contentHash": "d1056a77c75558fd390d8d94c7e3a83f",
+      "bytes": 12063,
+      "width": 1352,
+      "height": 337,
+      "animated": true,
+      "path": "work-tracker-config-flow-dark-d1056a77c75558fd390d8d94c7e3a83f.svg"
+    }
+  ]
+}
