@@ -26,9 +26,15 @@ fn the_skill_leaves_selection_and_the_run_to_the_caller() {
 }
 
 #[test]
-fn the_skill_uses_the_pre_push_hook_and_the_work_item_environment() {
+fn the_skill_routes_untrusted_text_safely_and_uses_the_hook() {
     let text = skill();
-    assert!(text.contains("OSF_WORK_ITEM"), "{text}");
+    assert!(text.contains(".osf/out/work-item.txt"), "{text}");
+    assert!(!text.contains("OSF_WORK_ITEM"), "{text}");
+    assert!(
+        text.contains("Never put the body on the command line"),
+        "{text}"
+    );
+    assert!(text.contains("one quoted argument"), "{text}");
     assert!(text.contains("do not run a separate review step"), "{text}");
     assert!(!text.contains("--warn-only"), "{text}");
 }
