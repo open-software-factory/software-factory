@@ -1,0 +1,298 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "graph",
+  "generatedAt": "2026-11-28T06:20:34.315Z",
+  "title": "Bump zod to 4.6.7 in the dsh devcontainer",
+  "summary": "A lockfile-only dependency bump: the `zod` package resolved for the `.devcontainer/dsh` toolchain moves from 4.6.5 to 4.6.7, with a new tarball URL and integrity hash. No source, configuration or runtime wiring changes — the only thing that moves is which zod artifact the devcontainer's npm install fetches.",
+  "lenses": [
+    "architecture",
+    "data-flow"
+  ],
+  "provenance": {
+    "repo": {
+      "owner": "open-software-factory",
+      "name": "software-factory",
+      "host": "github.com"
+    },
+    "base": {
+      "sha": "5006c6e26930fa1522f3a87bb461451f271ad95c",
+      "ref": "5006c6e26930fa1522f3a87bb461451f271ad95c"
+    },
+    "head": {
+      "sha": "54fd83ea63f02b0f62f36a5bfd7295a9574ddcfd",
+      "ref": "54fd83ea63f02b0f62f36a5bfd7295a9574ddcfd"
+    },
+    "pullRequest": {
+      "number": 363,
+      "url": "https://github.com/open-software-factory/software-factory/pull/363"
+    },
+    "generator": {
+      "name": "pr-lens-cli",
+      "version": "0.13.0",
+      "model": "deepseek-chat"
+    }
+  },
+  "lanes": [
+    {
+      "id": "dev-environment",
+      "label": "Dev environment",
+      "subtitle": "Developer workstation / devcontainer",
+      "order": 0,
+      "summary": "Where the dsh devcontainer is built and its npm dependencies are installed."
+    },
+    {
+      "id": "package-registry",
+      "label": "Package registry",
+      "subtitle": "npmjs.org",
+      "order": 1,
+      "summary": "The external registry that serves package metadata and tarballs."
+    },
+    {
+      "id": "lockfile",
+      "label": "Lockfile",
+      "subtitle": ".devcontainer/dsh",
+      "order": 2,
+      "summary": "The pinned dependency graph committed alongside the devcontainer definition."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "dsh-devcontainer",
+      "label": "dsh devcontainer",
+      "kind": "config",
+      "delta": "unchanged",
+      "lane": "dev-environment",
+      "subtitle": ".devcontainer/dsh",
+      "summary": "The devcontainer definition for the dsh tooling; its dependency set is installed from the committed lockfile.",
+      "files": [
+        {
+          "path": ".devcontainer/dsh/package-lock.json"
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "npm-install",
+      "label": "npm install",
+      "kind": "job",
+      "delta": "unchanged",
+      "lane": "dev-environment",
+      "subtitle": "lockfile-driven install",
+      "summary": "Resolves and fetches the exact versions pinned in package-lock.json when the devcontainer is provisioned.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "npm-registry",
+      "label": "npm registry",
+      "kind": "external",
+      "delta": "unchanged",
+      "lane": "package-registry",
+      "subtitle": "registry.npmjs.org",
+      "summary": "Serves the zod tarball and its integrity metadata.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "zod-tarball",
+      "label": "zod 4.6.7 tarball",
+      "kind": "package",
+      "delta": "modified",
+      "lane": "package-registry",
+      "subtitle": "zod-4.6.7.tgz",
+      "summary": "The published zod artifact the lockfile now points at, replacing zod-4.6.5.tgz. New integrity hash accompanies the new version.",
+      "files": [],
+      "badges": [
+        "4.6.5 → 4.6.7"
+      ]
+    },
+    {
+      "id": "dsh-lockfile",
+      "label": "dsh package-lock.json",
+      "kind": "config",
+      "delta": "modified",
+      "lane": "lockfile",
+      "subtitle": "node_modules/zod entry",
+      "summary": "The single changed file: the zod entry's version, resolved URL and integrity hash are updated to 4.6.7. Everything else in the lockfile is untouched.",
+      "files": [
+        {
+          "path": ".devcontainer/dsh/package-lock.json",
+          "startLine": 9019,
+          "endLine": 9027
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "zod-package",
+      "label": "zod",
+      "kind": "package",
+      "delta": "modified",
+      "lane": "lockfile",
+      "subtitle": "4.6.7",
+      "summary": "The pinned zod dependency of the dsh devcontainer, now at 4.6.7.",
+      "files": [],
+      "badges": [
+        "MIT"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "devcontainer-installs",
+      "from": "dsh-devcontainer",
+      "to": "npm-install",
+      "kind": "dependency",
+      "delta": "unchanged",
+      "label": "provision",
+      "emphasis": "normal",
+      "animated": false,
+      "files": []
+    },
+    {
+      "id": "install-reads-lockfile",
+      "from": "npm-install",
+      "to": "dsh-lockfile",
+      "kind": "data",
+      "delta": "unchanged",
+      "label": "pinned versions",
+      "emphasis": "normal",
+      "animated": false,
+      "files": []
+    },
+    {
+      "id": "lockfile-pins-zod",
+      "from": "dsh-lockfile",
+      "to": "zod-package",
+      "kind": "dependency",
+      "delta": "modified",
+      "label": "4.6.7",
+      "emphasis": "hero",
+      "animated": false,
+      "summary": "The lockfile entry that changed: zod is pinned to 4.6.7 instead of 4.6.5.",
+      "files": []
+    },
+    {
+      "id": "install-fetches-tarball",
+      "from": "npm-install",
+      "to": "zod-tarball",
+      "kind": "http",
+      "delta": "modified",
+      "label": "GET zod-4.6.7.tgz",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The install now downloads the 4.6.7 tarball rather than 4.6.5.",
+      "files": []
+    },
+    {
+      "id": "registry-serves-tarball",
+      "from": "npm-registry",
+      "to": "zod-tarball",
+      "kind": "data",
+      "delta": "unchanged",
+      "emphasis": "normal",
+      "animated": false,
+      "files": []
+    }
+  ],
+  "flows": [
+    {
+      "id": "zod-install-flow",
+      "title": "Installing zod into the dsh devcontainer",
+      "summary": "The lockfile-driven path from devcontainer provisioning to the zod artifact that ends up installed.",
+      "delta": "modified",
+      "participants": [
+        {
+          "node": "dsh-devcontainer"
+        },
+        {
+          "node": "npm-install"
+        },
+        {
+          "node": "dsh-lockfile"
+        },
+        {
+          "node": "npm-registry"
+        }
+      ],
+      "messages": [
+        {
+          "id": "provision",
+          "from": "dsh-devcontainer",
+          "to": "npm-install",
+          "label": "provision devcontainer",
+          "kind": "sync",
+          "delta": "unchanged",
+          "animated": true,
+          "files": []
+        },
+        {
+          "id": "read-lockfile",
+          "from": "npm-install",
+          "to": "dsh-lockfile",
+          "label": "read pinned versions",
+          "kind": "sync",
+          "delta": "unchanged",
+          "animated": true,
+          "files": []
+        },
+        {
+          "id": "resolve-zod",
+          "from": "dsh-lockfile",
+          "to": "npm-install",
+          "label": "zod 4.6.7 + integrity",
+          "kind": "return",
+          "delta": "modified",
+          "animated": true,
+          "note": "Previously returned zod 4.6.5 with its own integrity hash.",
+          "files": [
+            {
+              "path": ".devcontainer/dsh/package-lock.json",
+              "startLine": 9019,
+              "endLine": 9027
+            }
+          ]
+        },
+        {
+          "id": "fetch-tarball",
+          "from": "npm-install",
+          "to": "npm-registry",
+          "label": "GET zod-4.6.7.tgz",
+          "kind": "sync",
+          "delta": "modified",
+          "animated": true,
+          "files": []
+        },
+        {
+          "id": "tarball-return",
+          "from": "npm-registry",
+          "to": "npm-install",
+          "label": "zod tarball",
+          "kind": "return",
+          "delta": "modified",
+          "animated": true,
+          "files": []
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "filesChanged": 1,
+    "additions": 3,
+    "deletions": 3,
+    "chips": []
+  },
+  "views": [
+    {
+      "id": "dsh-dependency-context",
+      "title": "dsh devcontainer dependency resolution",
+      "lens": "architecture",
+      "summary": "How the dsh devcontainer's dependencies are pinned and fetched, and where the zod bump lands.",
+      "scope": {
+        "kind": "all"
+      },
+      "defaultOpen": true,
+      "children": []
+    }
+  ]
+}
