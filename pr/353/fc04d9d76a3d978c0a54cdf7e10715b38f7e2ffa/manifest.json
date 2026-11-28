@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "render-manifest",
+  "graph": {
+    "headSha": "fc04d9d76a3d978c0a54cdf7e10715b38f7e2ffa",
+    "contentHash": "937daa1ecf77bc94d86525d2ebdab838"
+  },
+  "renderer": {
+    "name": "@coldtea/pr-lens-renderer",
+    "version": "0.3.6"
+  },
+  "assets": [
+    {
+      "id": "review-gate-context-light",
+      "lens": "architecture",
+      "theme": "light",
+      "view": "review-gate-context",
+      "mediaType": "image/svg+xml",
+      "contentHash": "9657256975aa4b6961529a21ada0686b",
+      "bytes": 26942,
+      "width": 2132,
+      "height": 874,
+      "animated": false,
+      "path": "review-gate-context-light-9657256975aa4b6961529a21ada0686b.svg"
+    },
+    {
+      "id": "review-gate-context-dark",
+      "lens": "architecture",
+      "theme": "dark",
+      "view": "review-gate-context",
+      "mediaType": "image/svg+xml",
+      "contentHash": "73d8d23f6f08a0760fb6abb38ff8a60e",
+      "bytes": 27261,
+      "width": 2132,
+      "height": 874,
+      "animated": false,
+      "path": "review-gate-context-dark-73d8d23f6f08a0760fb6abb38ff8a60e.svg"
+    },
+    {
+      "id": "round-budget-detail-light",
+      "lens": "architecture",
+      "theme": "light",
+      "view": "round-budget-detail",
+      "mediaType": "image/svg+xml",
+      "contentHash": "fb8a7ee85a801f3f7698f28d298ac3e8",
+      "bytes": 10663,
+      "width": 860,
+      "height": 532,
+      "animated": false,
+      "path": "round-budget-detail-light-fb8a7ee85a801f3f7698f28d298ac3e8.svg"
+    },
+    {
+      "id": "round-budget-detail-dark",
+      "lens": "architecture",
+      "theme": "dark",
+      "view": "round-budget-detail",
+      "mediaType": "image/svg+xml",
+      "contentHash": "ade738928aab29786a7be137e71f1728",
+      "bytes": 10777,
+      "width": 860,
+      "height": 532,
+      "animated": false,
+      "path": "round-budget-detail-dark-ade738928aab29786a7be137e71f1728.svg"
+    },
+    {
+      "id": "preflight-detail-light",
+      "lens": "architecture",
+      "theme": "light",
+      "view": "preflight-detail",
+      "mediaType": "image/svg+xml",
+      "contentHash": "0f9bec1b245c8c251acf72b5deea29a2",
+      "bytes": 8304,
+      "width": 860,
+      "height": 418,
+      "animated": false,
+      "path": "preflight-detail-light-0f9bec1b245c8c251acf72b5deea29a2.svg"
+    },
+    {
+      "id": "preflight-detail-dark",
+      "lens": "architecture",
+      "theme": "dark",
+      "view": "preflight-detail",
+      "mediaType": "image/svg+xml",
+      "contentHash": "385cfc1679de2effb139cd81c96448b7",
+      "bytes": 8384,
+      "width": 860,
+      "height": 418,
+      "animated": false,
+      "path": "preflight-detail-dark-385cfc1679de2effb139cd81c96448b7.svg"
+    }
+  ]
+}
