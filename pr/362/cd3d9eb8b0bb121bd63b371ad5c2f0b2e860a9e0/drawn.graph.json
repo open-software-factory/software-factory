@@ -1,0 +1,279 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "graph",
+  "generatedAt": "2026-11-28T06:20:15.360Z",
+  "title": "Patch bump of fast-uri in the dsh devcontainer",
+  "summary": "A lockfile-only change: the transitive dependency fast-uri is bumped from 3.1.8 to 3.1.9 inside the dsh devcontainer's npm lockfile, with the resolved tarball URL and integrity hash updated to match. No source, manifest or runtime code changes; the only effect is which exact fast-uri artifact the devcontainer installs when it resolves its dependency tree.",
+  "lenses": [
+    "architecture",
+    "data-flow"
+  ],
+  "provenance": {
+    "repo": {
+      "owner": "open-software-factory",
+      "name": "software-factory",
+      "host": "github.com"
+    },
+    "base": {
+      "sha": "5006c6e26930fa1522f3a87bb461451f271ad95c",
+      "ref": "5006c6e26930fa1522f3a87bb461451f271ad95c"
+    },
+    "head": {
+      "sha": "cd3d9eb8b0bb121bd63b371ad5c2f0b2e860a9e0",
+      "ref": "cd3d9eb8b0bb121bd63b371ad5c2f0b2e860a9e0"
+    },
+    "pullRequest": {
+      "number": 362,
+      "url": "https://github.com/open-software-factory/software-factory/pull/362"
+    },
+    "generator": {
+      "name": "pr-lens-cli",
+      "version": "0.13.0",
+      "model": "deepseek-chat"
+    }
+  },
+  "lanes": [
+    {
+      "id": "devcontainer",
+      "label": "dsh devcontainer",
+      "subtitle": "Docker / Node toolchain",
+      "order": 0,
+      "summary": "The developer container definition and its pinned npm dependency tree."
+    },
+    {
+      "id": "npm-registry",
+      "label": "npm registry",
+      "subtitle": "registry.npmjs.org",
+      "order": 1,
+      "summary": "External package source the lockfile resolves tarballs from."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "dsh-devcontainer",
+      "label": "dsh devcontainer",
+      "kind": "config",
+      "delta": "unchanged",
+      "lane": "devcontainer",
+      "subtitle": ".devcontainer/dsh",
+      "summary": "The developer container that installs the dsh toolchain from its own package manifest and lockfile.",
+      "files": [
+        {
+          "path": ".devcontainer/dsh/package-lock.json"
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "dsh-lockfile",
+      "label": "package-lock.json",
+      "kind": "config",
+      "delta": "modified",
+      "lane": "devcontainer",
+      "group": "dependency-tree",
+      "subtitle": "lockfileVersion pin set",
+      "summary": "Pinned dependency tree for the dsh devcontainer. This change rewrites the fast-uri entry: version 3.1.8 to 3.1.9, plus the matching resolved URL and integrity hash.",
+      "files": [
+        {
+          "path": ".devcontainer/dsh/package-lock.json",
+          "startLine": 7324,
+          "endLine": 7336
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "fast-uri",
+      "label": "fast-uri",
+      "kind": "package",
+      "delta": "modified",
+      "lane": "devcontainer",
+      "group": "dependency-tree",
+      "subtitle": "3.1.8 → 3.1.9",
+      "summary": "Transitive URI parsing/validation package pulled in by the devcontainer's dependency tree. Only its pinned version and integrity metadata move; nothing in the repository consumes it directly.",
+      "files": [
+        {
+          "path": ".devcontainer/dsh/package-lock.json",
+          "startLine": 7326,
+          "endLine": 7336
+        }
+      ],
+      "badges": [
+        "transitive",
+        "patch bump"
+      ]
+    },
+    {
+      "id": "npm-registry",
+      "label": "npm registry",
+      "kind": "external",
+      "delta": "unchanged",
+      "lane": "npm-registry",
+      "subtitle": "registry.npmjs.org",
+      "summary": "Public registry serving the fast-uri tarballs referenced by the lockfile's resolved URLs.",
+      "files": [],
+      "badges": []
+    }
+  ],
+  "edges": [
+    {
+      "id": "devcontainer-installs-lockfile",
+      "from": "dsh-devcontainer",
+      "to": "dsh-lockfile",
+      "kind": "dependency",
+      "delta": "unchanged",
+      "label": "npm ci",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The devcontainer build installs exactly the tree pinned in the lockfile.",
+      "files": []
+    },
+    {
+      "id": "lockfile-pins-fast-uri",
+      "from": "dsh-lockfile",
+      "to": "fast-uri",
+      "kind": "dependency",
+      "delta": "modified",
+      "label": "3.1.9",
+      "emphasis": "hero",
+      "animated": false,
+      "summary": "The lockfile entry for fast-uri is repinned to 3.1.9 with a new integrity hash.",
+      "files": [
+        {
+          "path": ".devcontainer/dsh/package-lock.json",
+          "startLine": 7326,
+          "endLine": 7329
+        }
+      ]
+    },
+    {
+      "id": "fast-uri-fetched-from-registry",
+      "from": "fast-uri",
+      "to": "npm-registry",
+      "kind": "data",
+      "delta": "modified",
+      "label": "fast-uri-3.1.9.tgz",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The resolved URL now points at the 3.1.9 tarball instead of 3.1.8.",
+      "files": [
+        {
+          "path": ".devcontainer/dsh/package-lock.json",
+          "startLine": 7327,
+          "endLine": 7328
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": "devcontainer-install",
+      "title": "Devcontainer dependency install",
+      "summary": "How the dsh devcontainer turns its lockfile into an installed fast-uri package, and where this change lands in that sequence.",
+      "delta": "modified",
+      "participants": [
+        {
+          "node": "dsh-devcontainer"
+        },
+        {
+          "node": "dsh-lockfile"
+        },
+        {
+          "node": "npm-registry"
+        },
+        {
+          "node": "fast-uri"
+        }
+      ],
+      "messages": [
+        {
+          "id": "read-lockfile",
+          "from": "dsh-devcontainer",
+          "to": "dsh-lockfile",
+          "label": "read pinned tree",
+          "kind": "sync",
+          "delta": "unchanged",
+          "animated": true,
+          "files": [
+            {
+              "path": ".devcontainer/dsh/package-lock.json"
+            }
+          ]
+        },
+        {
+          "id": "resolve-fast-uri",
+          "from": "dsh-lockfile",
+          "to": "dsh-devcontainer",
+          "label": "fast-uri 3.1.9 + integrity",
+          "kind": "return",
+          "delta": "modified",
+          "animated": true,
+          "note": "Previously returned 3.1.8 with the old sha512 integrity hash.",
+          "files": [
+            {
+              "path": ".devcontainer/dsh/package-lock.json",
+              "startLine": 7326,
+              "endLine": 7329
+            }
+          ]
+        },
+        {
+          "id": "fetch-tarball",
+          "from": "dsh-devcontainer",
+          "to": "npm-registry",
+          "label": "GET fast-uri-3.1.9.tgz",
+          "kind": "sync",
+          "delta": "modified",
+          "animated": true,
+          "files": [
+            {
+              "path": ".devcontainer/dsh/package-lock.json",
+              "startLine": 7327,
+              "endLine": 7327
+            }
+          ]
+        },
+        {
+          "id": "tarball-returned",
+          "from": "npm-registry",
+          "to": "dsh-devcontainer",
+          "label": "tarball bytes",
+          "kind": "return",
+          "delta": "modified",
+          "animated": true,
+          "files": []
+        },
+        {
+          "id": "install-fast-uri",
+          "from": "dsh-devcontainer",
+          "to": "fast-uri",
+          "label": "verify integrity, install",
+          "kind": "sync",
+          "delta": "modified",
+          "animated": true,
+          "note": "Integrity check now compares against the 3.1.9 hash.",
+          "files": []
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "filesChanged": 1,
+    "additions": 3,
+    "deletions": 3,
+    "chips": []
+  },
+  "views": [
+    {
+      "id": "devcontainer-deps",
+      "title": "dsh devcontainer dependency resolution",
+      "lens": "architecture",
+      "summary": "The devcontainer, its lockfile and the registry the pinned fast-uri tarball comes from.",
+      "scope": {
+        "kind": "all"
+      },
+      "defaultOpen": true,
+      "children": []
+    }
+  ]
+}
