@@ -231,10 +231,20 @@ pub const DEFAULT_REVIEW_CONCURRENCY: usize = 8;
 pub const DEFAULT_REVIEW_TIMEOUT_SECS: u64 = 1800;
 
 /// The whole reviewer run's timeout, in seconds, `review_config` reports when `[review]` names none.
-pub const DEFAULT_REVIEW_TOTAL_TIMEOUT_SECS: u64 = 2700;
+pub const DEFAULT_REVIEW_TOTAL_TIMEOUT_SECS: u64 = 1800;
 
 /// The largest value `review_config` accepts for either review timeout, in seconds.
 pub const MAX_REVIEW_TIMEOUT_SECS: u64 = 86_400;
+
+/// How many failed pre-push review rounds may stop a push before it is let
+/// through with the findings recorded. A round that finds nothing, or a
+/// review that could not run, does not use this budget.
+pub const DEFAULT_REVIEW_IN_SANDBOX_ROUNDS: u32 = 3;
+
+/// How many could-not-run review rounds may stop a push before it is let
+/// through. Kept separate so a missing credential cannot hide behind the
+/// finding budget, and cannot loop forever.
+pub const DEFAULT_REVIEW_COULD_NOT_RUN_ROUNDS: u32 = 3;
 
 /// The `[agents]` section of a repository's own `osf.toml`: which of the
 /// agents in [`crate::agents::AGENTS`] it uses. Every field left out takes
@@ -378,6 +388,12 @@ pub struct ReviewConfig {
     /// A file, relative to the trusted config root, that replaces the
     /// prompt osf ships. Left out, the shipped prompt is used.
     pub prompt_file: Option<String>,
+    /// How many failed pre-push rounds may stop a push before it proceeds
+    /// with the findings recorded.
+    pub in_sandbox_rounds: u32,
+    /// How many could-not-run pre-push rounds may stop a push before it
+    /// proceeds.
+    pub could_not_run_rounds: u32,
 }
 
 impl Default for ReviewConfig {
@@ -391,6 +407,8 @@ impl Default for ReviewConfig {
             builder_family_aliases: Vec::new(),
             hot_paths: Vec::new(),
             prompt_file: None,
+            in_sandbox_rounds: DEFAULT_REVIEW_IN_SANDBOX_ROUNDS,
+            could_not_run_rounds: DEFAULT_REVIEW_COULD_NOT_RUN_ROUNDS,
         }
     }
 }
@@ -463,6 +481,18 @@ pub fn review_config(root: &Path) -> Result<ReviewConfig, ConfigError> {
             path.display(),
             MAX_REVIEW_TIMEOUT_SECS,
             config.total_timeout_seconds
+        )));
+    }
+    if config.in_sandbox_rounds == 0 {
+        return Err(ConfigError::new(format!(
+            "{}: [review]: in_sandbox_rounds must be a whole number greater than zero, found 0",
+            path.display()
+        )));
+    }
+    if config.could_not_run_rounds == 0 {
+        return Err(ConfigError::new(format!(
+            "{}: [review]: could_not_run_rounds must be a whole number greater than zero, found 0",
+            path.display()
         )));
     }
     if let Some(ceiling) = config.cost_ceiling {
@@ -857,9 +887,6 @@ fn gate_must_explain_names() -> Result<Vec<String>, ConfigError> {
 mod tests {
     use super::*;
     use crate::test_support::{unique_temp_path, TempDir};
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// Every environment variable the config layer reads: `OSF_CONFIG` plus
     /// every `ENV_FIELDS` name. A config unit test must never see a
@@ -908,9 +935,7 @@ mod tests {
     /// environment are process-global state and two tests must never touch
     /// them at the same time.
     fn serial<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
-        let guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = crate::test_support::serial();
         let ambient = clear_config_env();
         for (k, v) in vars {
             // SAFETY: serialised by `ENV_LOCK`; no other thread touches the environment here.
@@ -942,9 +967,7 @@ mod tests {
     /// goes through `serial` or this function, and both share one mutex,
     /// so no two of them ever run at the same time.
     fn serial_in_dir<T>(dir: &Path, vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
-        let guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = crate::test_support::serial();
         let original = std::env::current_dir().expect("the current directory reads");
         std::env::set_current_dir(dir).expect("chdir into the test directory");
         let ambient = clear_config_env();
@@ -1566,7 +1589,7 @@ mod tests {
             loaded.total_timeout_seconds,
             DEFAULT_REVIEW_TOTAL_TIMEOUT_SECS
         );
-        assert_eq!(loaded.total_timeout_seconds, 2700);
+        assert_eq!(loaded.total_timeout_seconds, 1800);
     }
 
     #[test]
@@ -1706,7 +1729,13 @@ mod tests {
 
     #[test]
     fn a_zero_review_timing_is_refused_naming_the_setting() {
-        for key in ["concurrency", "timeout_seconds", "total_timeout_seconds"] {
+        for key in [
+            "concurrency",
+            "timeout_seconds",
+            "total_timeout_seconds",
+            "in_sandbox_rounds",
+            "could_not_run_rounds",
+        ] {
             let dir = TempDir::new(&format!("osf-config-test-review-zero-{key}"));
             std::fs::write(dir.join("osf.toml"), format!("[review]\n{key} = 0\n"))
                 .expect("osf.toml writes");
@@ -1718,8 +1747,27 @@ mod tests {
     }
 
     #[test]
+    fn configured_review_round_limits_load() {
+        let dir = TempDir::new("osf-config-test-review-rounds");
+        std::fs::write(
+            dir.join("osf.toml"),
+            "[review]\nin_sandbox_rounds = 5\ncould_not_run_rounds = 2\n",
+        )
+        .expect("osf.toml writes");
+        let config = review_config(&dir).expect("the values load");
+        assert_eq!(config.in_sandbox_rounds, 5);
+        assert_eq!(config.could_not_run_rounds, 2);
+    }
+
+    #[test]
     fn a_wrongly_typed_review_timing_is_refused_naming_the_setting() {
-        for key in ["concurrency", "timeout_seconds", "total_timeout_seconds"] {
+        for key in [
+            "concurrency",
+            "timeout_seconds",
+            "total_timeout_seconds",
+            "in_sandbox_rounds",
+            "could_not_run_rounds",
+        ] {
             for (label, value) in [
                 ("string", "\"many\""),
                 ("negative", "-1"),

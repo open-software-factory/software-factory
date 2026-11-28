@@ -156,20 +156,46 @@ fn trigger_types(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_workflow_runs_again_when_the_pull_request_text_is_edited() {
+fn the_pre_push_review_task_is_fail_closed_and_uncached() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join(".osf/moon.yml")).expect("moon.yml reads");
+    let mut lines = text.lines().skip_while(|line| line.trim() != "review:");
+    lines.next();
+    let block = lines
+        .take_while(|line| line.starts_with("    ") || line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !block.contains("--warn-only"),
+        "the review task must not pass the removed flag: {block}"
+    );
+    assert!(
+        block.contains("--work-item .osf/out/work-item.txt"),
+        "the review task must pass the work item: {block}"
+    );
+    assert!(
+        block.contains("cache: false"),
+        "the review task must never reuse a cached review: {block}"
+    );
+    assert!(
+        block.contains("$OSF_WORK_ITEM") && block.contains("/.osf/out/work-item.txt"),
+        "the work item is an input: {block}"
+    );
+}
+
+#[test]
+fn a_body_edit_does_not_start_another_review() {
     let types = trigger_types(&caller_text());
-    for name in [
-        "opened",
-        "synchronize",
-        "reopened",
-        "ready_for_review",
-        "edited",
-    ] {
+    for name in ["opened", "synchronize", "reopened", "ready_for_review"] {
         assert!(
             types.iter().any(|found| found == name),
             "missing {name} in {types:?}"
         );
     }
+    assert!(
+        !types.iter().any(|found| found == "edited"),
+        "a body edit must not start another review: {types:?}"
+    );
 }
 
 #[test]

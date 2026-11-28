@@ -10,7 +10,7 @@ Date: 2026-09-20, amended 2026-09-23 with the buffer, the flush and the sinks be
 
 ## Decision
 
-A run's journal is one file of JSON Lines, one event per line, under a state directory: `runs/<run id>.jsonl`. The state directory is a path the engine is given, mounted into the sandbox, so the journal outlives the sandbox. An index file per work item lists its run identifiers in order.
+A run's journal is one file of JSON Lines, one event per line, under a state directory: `runs/<run id>.jsonl`. The state directory is a path the engine is given, mounted into the sandbox, so the journal outlives the sandbox. An index file per work item lists its run identifiers in order. The same directory also holds the pre-push review round counts under `review-rounds/<worktree hash>.json`: a small local budget, not journal events, never flushed to a sink.
 
 The writer validates every event against the schema before appending it and refuses an invalid one loudly. Each event carries the hash of the event before it, with wall-clock time excluded, and the run-complete event carries the head hash.
 
