@@ -3923,4 +3923,16 @@ mod tests {
             review_run::RoundKind::Pass
         );
     }
+
+    #[test]
+    fn a_reducer_fail_without_a_blocking_finding_spends_the_findings_budget() {
+        use reducer::Verdict;
+        for blocking in [false, true] {
+            assert_eq!(review_base(Verdict::Fail, blocking), 1);
+            assert_eq!(
+                round_kind(Verdict::Fail, blocking),
+                review_run::RoundKind::Findings
+            );
+        }
+    }
 }

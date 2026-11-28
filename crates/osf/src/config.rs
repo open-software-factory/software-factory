@@ -876,9 +876,6 @@ fn gate_must_explain_names() -> Result<Vec<String>, ConfigError> {
 mod tests {
     use super::*;
     use crate::test_support::{unique_temp_path, TempDir};
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// Every environment variable the config layer reads: `OSF_CONFIG` plus
     /// every `ENV_FIELDS` name. A config unit test must never see a
@@ -927,9 +924,7 @@ mod tests {
     /// environment are process-global state and two tests must never touch
     /// them at the same time.
     fn serial<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
-        let guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = crate::test_support::serial();
         let ambient = clear_config_env();
         for (k, v) in vars {
             // SAFETY: serialised by `ENV_LOCK`; no other thread touches the environment here.
@@ -961,9 +956,7 @@ mod tests {
     /// goes through `serial` or this function, and both share one mutex,
     /// so no two of them ever run at the same time.
     fn serial_in_dir<T>(dir: &Path, vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
-        let guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = crate::test_support::serial();
         let original = std::env::current_dir().expect("the current directory reads");
         std::env::set_current_dir(dir).expect("chdir into the test directory");
         let ambient = clear_config_env();

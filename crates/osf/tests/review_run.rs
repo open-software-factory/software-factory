@@ -2593,6 +2593,33 @@ fn a_could_not_run_streak_ends_blocked_with_a_message() {
     }
 }
 
+#[test]
+fn a_configured_could_not_run_limit_is_used() {
+    let repo = review_repo("cnr-configured", "[review]\ncould_not_run_rounds = 2\n");
+    let home = common::isolated_home("review-run-cnr-configured");
+    for round in 1..=3 {
+        let output = common::run_osf(
+            &repo.dir,
+            &home,
+            &["review", "run", "--base", "origin/main"],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if round < 3 {
+            assert!(
+                !text.contains("past the limit"),
+                "round {round} must not report the limit yet: {text}"
+            );
+        } else {
+            assert!(text.contains("could not run 3 rounds"), "{text}");
+        }
+    }
+}
+
 /// A missing credential is decided before any reviewer process starts, so
 /// the run cannot wait out a timeout and then retry.
 #[test]

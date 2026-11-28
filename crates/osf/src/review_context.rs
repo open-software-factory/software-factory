@@ -842,4 +842,27 @@ mod tests {
         assert!(text.contains("Done when"), "{text}");
         std::env::remove_var("OSF_WORK_ITEM");
     }
+
+    #[test]
+    fn an_unreadable_work_item_path_does_not_fall_back_to_the_environment() {
+        let _env = crate::test_support::serial();
+        std::env::set_var(
+            "OSF_WORK_ITEM",
+            "## Done when
+- environment text
+",
+        );
+        let dir = crate::test_support::TempDir::new("osf-work-item-directory");
+        let sources = Sources {
+            root: Path::new("."),
+            config_root: Path::new("."),
+            base: "main",
+            work_item: Some(dir.as_ref()),
+            pull_request: None,
+            work_item_binding: None,
+        };
+        let err = read_work_item(&sources).expect_err("a directory is not a work item");
+        assert!(!err.contains("environment text"), "{err}");
+        std::env::remove_var("OSF_WORK_ITEM");
+    }
 }
