@@ -16,6 +16,11 @@ const HOME_FILE: &str = ".osf/config.toml";
 /// repository's own config lives at a fixed, predictable name, the same
 /// name this project's own `osf.toml` already uses.
 const REPO_CONFIG_FILE: &str = "osf.toml";
+/// A repository may keep its tracker settings in their own file instead of
+/// a `[work_tracker]` table in `osf.toml`. The dedicated file is tried
+/// first, and `osf.toml` is the fallback when the file or its table is
+/// absent, so a repository can migrate at its own pace.
+const WORK_TRACKER_CONFIG_FILE: &str = "work_tracker.toml";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -287,27 +292,33 @@ fn default_skip_status() -> String {
     "Done".to_string()
 }
 
-/// Reads the `[work_tracker]` table of `<root>/osf.toml`, or `None` when
-/// the file, or the table, is absent.
+/// Reads the `[work_tracker]` table of `<root>/work_tracker.toml`, falling
+/// back to `<root>/osf.toml` when the dedicated file or its table is absent.
+/// `None` means neither file has the table.
 ///
 /// # Errors
-/// Returns an error when the file is not valid TOML, or its `[work_tracker]`
+/// Returns an error when a file is not valid TOML, or its `[work_tracker]`
 /// table does not match [`WorkTrackerConfig`]'s shape.
 pub fn work_tracker_config(root: &Path) -> Result<Option<WorkTrackerConfig>, ConfigError> {
-    let path = root.join(REPO_CONFIG_FILE);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(None);
-    };
-    let value: toml::Value =
-        toml::from_str(&text).map_err(|e| ConfigError::new(format!("{}: {e}", path.display())))?;
-    let Some(table) = value.get("work_tracker") else {
-        return Ok(None);
-    };
-    table
-        .clone()
-        .try_into()
-        .map(Some)
-        .map_err(|e| ConfigError::new(format!("{}: [work_tracker]: {e}", path.display())))
+    for path in [
+        root.join(WORK_TRACKER_CONFIG_FILE),
+        root.join(REPO_CONFIG_FILE),
+    ] {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let value: toml::Value = toml::from_str(&text)
+            .map_err(|e| ConfigError::new(format!("{}: {e}", path.display())))?;
+        let Some(table) = value.get("work_tracker") else {
+            continue;
+        };
+        return table
+            .clone()
+            .try_into()
+            .map(Some)
+            .map_err(|e| ConfigError::new(format!("{}: [work_tracker]: {e}", path.display())));
+    }
+    Ok(None)
 }
 
 /// Reads the `[agents]` table of `<root>/osf.toml`, or
@@ -1820,6 +1831,56 @@ mod tests {
         let loaded = work_tracker_config(&dir).expect("loads").expect("a table");
         assert_eq!(loaded.status_field, "Workflow");
         assert_eq!(loaded.skip_status, "");
+    }
+
+    #[test]
+    fn work_tracker_config_reads_the_dedicated_file() {
+        let dir = TempDir::new("osf-config-work-tracker-dedicated");
+        std::fs::write(
+            dir.join("work_tracker.toml"),
+            "[work_tracker]\nowner = \"open-software-factory\"\nproject_number = 9\n",
+        )
+        .expect("work_tracker.toml writes");
+        let loaded = work_tracker_config(&dir)
+            .expect("work tracker config loads")
+            .expect("a table");
+        assert_eq!(loaded.owner, "open-software-factory");
+        assert_eq!(loaded.project_number, 9);
+    }
+
+    #[test]
+    fn the_dedicated_work_tracker_file_wins_over_osf_toml() {
+        let dir = TempDir::new("osf-config-work-tracker-both");
+        std::fs::write(
+            dir.join("osf.toml"),
+            "[work_tracker]\nowner = \"open-software-factory\"\nproject_number = 7\n",
+        )
+        .expect("osf.toml writes");
+        std::fs::write(
+            dir.join("work_tracker.toml"),
+            "[work_tracker]\nowner = \"open-software-factory\"\nproject_number = 9\n",
+        )
+        .expect("work_tracker.toml writes");
+        let loaded = work_tracker_config(&dir)
+            .expect("work tracker config loads")
+            .expect("a table");
+        assert_eq!(loaded.project_number, 9);
+    }
+
+    #[test]
+    fn an_empty_dedicated_file_falls_back_to_osf_toml() {
+        let dir = TempDir::new("osf-config-work-tracker-empty");
+        std::fs::write(
+            dir.join("osf.toml"),
+            "[work_tracker]\nowner = \"open-software-factory\"\nproject_number = 7\n",
+        )
+        .expect("osf.toml writes");
+        std::fs::write(dir.join("work_tracker.toml"), "[other]\nkey = 1\n")
+            .expect("work_tracker.toml writes");
+        let loaded = work_tracker_config(&dir)
+            .expect("work tracker config loads")
+            .expect("the osf.toml table");
+        assert_eq!(loaded.project_number, 7);
     }
 
     #[test]

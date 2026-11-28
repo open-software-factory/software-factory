@@ -290,7 +290,7 @@ Agent binaries and pinned versions are reported as unknown until the agent versi
 
 ## Read and report a work item
 
-The develop job reads one item with the 'Ready' status and writes its state and recap. Configure the GitHub Project in `osf.toml`:
+The develop job reads one item with the 'Ready' status and writes its state and recap. Configure the GitHub Project in its own `work_tracker.toml`; the other config readers do not need to know the table:
 
 ```toml
 [work_tracker]
@@ -301,6 +301,8 @@ project_number = 4
 ```
 
 The Status field needs the 'Ready' status option, plus In progress, In review, Blocked, Failed and Done. `skip_status` defaults to `Done`. Set it to an empty string to read Done items too.
+
+The dedicated file is tried first, and an `osf.toml` `[work_tracker]` table is the fallback. Once a repository has `work_tracker.toml`, remove the old table from `osf.toml`: the dedicated file wins, and a second copy only drifts.
 
 ```sh
 osf work-tracker ready --limit 1 --format json
