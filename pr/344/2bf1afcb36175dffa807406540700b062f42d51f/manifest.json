@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "render-manifest",
+  "graph": {
+    "headSha": "2bf1afcb36175dffa807406540700b062f42d51f",
+    "contentHash": "ef6587132a26a36db9455f93c088cd73"
+  },
+  "renderer": {
+    "name": "@coldtea/pr-lens-renderer",
+    "version": "0.3.6"
+  },
+  "assets": [
+    {
+      "id": "develop-skill-context-light",
+      "lens": "architecture",
+      "theme": "light",
+      "view": "develop-skill-context",
+      "mediaType": "image/svg+xml",
+      "contentHash": "71a9600ae2ef6e8e14dda87550ba9d67",
+      "bytes": 23267,
+      "width": 2172,
+      "height": 542,
+      "animated": false,
+      "path": "develop-skill-context-light-71a9600ae2ef6e8e14dda87550ba9d67.svg"
+    },
+    {
+      "id": "develop-skill-context-dark",
+      "lens": "architecture",
+      "theme": "dark",
+      "view": "develop-skill-context",
+      "mediaType": "image/svg+xml",
+      "contentHash": "a2466b4f50b9dafb7d84c7c807fa0ddb",
+      "bytes": 23473,
+      "width": 2172,
+      "height": 542,
+      "animated": false,
+      "path": "develop-skill-context-dark-a2466b4f50b9dafb7d84c7c807fa0ddb.svg"
+    },
+    {
+      "id": "develop-run-flow-light",
+      "lens": "data-flow",
+      "theme": "light",
+      "view": "develop-run-flow",
+      "mediaType": "image/svg+xml",
+      "contentHash": "bd449a122b1683a41cac5d816b6a902d",
+      "bytes": 17551,
+      "width": 2208,
+      "height": 595,
+      "animated": true,
+      "path": "develop-run-flow-light-bd449a122b1683a41cac5d816b6a902d.svg"
+    },
+    {
+      "id": "develop-run-flow-dark",
+      "lens": "data-flow",
+      "theme": "dark",
+      "view": "develop-run-flow",
+      "mediaType": "image/svg+xml",
+      "contentHash": "d581c098f58a729b61b5af06f825c25b",
+      "bytes": 17698,
+      "width": 2208,
+      "height": 595,
+      "animated": true,
+      "path": "develop-run-flow-dark-d581c098f58a729b61b5af06f825c25b.svg"
+    }
+  ]
+}

@@ -1,0 +1,673 @@
+{
+  "schemaVersion": "0.2.0",
+  "kind": "graph",
+  "generatedAt": "2026-11-28T07:17:24.958Z",
+  "title": "Ship the develop skill with a contract test",
+  "summary": "Adds a new shipped skill, `skills/develop/SKILL.md`, that tells an agent how to take one provided work item and run id through planning, slicing, branch creation, push-hook-gated review, risk assessment, pull request opening and reporting. The skill deliberately leaves work-item selection and run start to the caller, treats the work item body as untrusted data written to `.osf/out/work-item.txt` rather than the command line, and stops at open pull requests. A new integration test, `crates/osf/tests/develop_skill.rs`, reads the shipped markdown and asserts each of those behaviours, and the skills README now lists the new skill alongside the existing two.",
+  "lenses": [
+    "architecture",
+    "data-flow"
+  ],
+  "provenance": {
+    "repo": {
+      "owner": "open-software-factory",
+      "name": "software-factory",
+      "host": "github.com"
+    },
+    "base": {
+      "sha": "5006c6e26930fa1522f3a87bb461451f271ad95c",
+      "ref": "5006c6e26930fa1522f3a87bb461451f271ad95c"
+    },
+    "head": {
+      "sha": "2bf1afcb36175dffa807406540700b062f42d51f",
+      "ref": "2bf1afcb36175dffa807406540700b062f42d51f"
+    },
+    "pullRequest": {
+      "number": 344,
+      "url": "https://github.com/open-software-factory/software-factory/pull/344"
+    },
+    "generator": {
+      "name": "pr-lens-cli",
+      "version": "0.13.0",
+      "model": "deepseek-chat"
+    }
+  },
+  "lanes": [
+    {
+      "id": "caller",
+      "label": "Caller / orchestrator",
+      "subtitle": "Supplies the work item and run id",
+      "order": 0,
+      "summary": "The agent runtime or human that selects a work item, starts a run and hands the skill its inputs."
+    },
+    {
+      "id": "skill",
+      "label": "Shipped skills",
+      "subtitle": "skills/ markdown contracts",
+      "order": 1,
+      "summary": "The markdown skill documents this repository ships to adopters; they are the instructions an agent follows."
+    },
+    {
+      "id": "osf-cli",
+      "label": "osf CLI",
+      "subtitle": "crates/osf",
+      "order": 2,
+      "summary": "The command surface the skill drives: changeset risk, forge pr open, work-tracker report and run complete."
+    },
+    {
+      "id": "git-forge",
+      "label": "Git & forge",
+      "subtitle": "Git Town, pre-push hook, pull requests",
+      "order": 3,
+      "summary": "Branch stacks, the pre-push hook that runs checks and review, and the pull requests that end the run."
+    },
+    {
+      "id": "tests",
+      "label": "Contract tests",
+      "subtitle": "crates/osf/tests",
+      "order": 4,
+      "summary": "Integration tests that read the shipped skill text and assert the behaviour it promises."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "caller-agent",
+      "label": "Caller agent",
+      "kind": "external",
+      "delta": "unchanged",
+      "lane": "caller",
+      "subtitle": "selects item, starts run",
+      "summary": "Whoever invokes the skill: it has already chosen the work item and started the run, which is why the skill never selects or starts anything itself.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "develop-skill",
+      "label": "develop skill",
+      "kind": "config",
+      "delta": "added",
+      "lane": "skill",
+      "group": "skills",
+      "subtitle": "skills/develop/SKILL.md",
+      "summary": "New skill document. Eight numbered instructions cover reading the item as data, planning slices, creating branches, implementing and pushing, assessing risk, opening pull requests, reporting and completing, and when to stop.",
+      "files": [
+        {
+          "path": "skills/develop/SKILL.md",
+          "startLine": 1,
+          "endLine": 21
+        }
+      ],
+      "badges": [
+        "new skill"
+      ]
+    },
+    {
+      "id": "opening-pr-skill",
+      "label": "opening-a-pull-request skill",
+      "kind": "config",
+      "delta": "unchanged",
+      "lane": "skill",
+      "group": "skills",
+      "subtitle": "referenced for trailers and Git Town",
+      "summary": "Existing skill the develop skill defers to for commit trailers, worktree layout and the Git Town branch-stack section.",
+      "files": [
+        {
+          "path": "skills/README.md",
+          "startLine": 3
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "skills-readme",
+      "label": "skills README",
+      "kind": "config",
+      "delta": "modified",
+      "lane": "skill",
+      "group": "skills",
+      "subtitle": "lists shipped skills",
+      "summary": "The index of shipped skills; now names develop first, before show-me and pr-outline.",
+      "files": [
+        {
+          "path": "skills/README.md",
+          "startLine": 3
+        }
+      ],
+      "badges": []
+    },
+    {
+      "id": "osf-changeset-risk",
+      "label": "osf changeset risk",
+      "kind": "function",
+      "delta": "unchanged",
+      "lane": "osf-cli",
+      "subtitle": "--base <base>",
+      "summary": "Produces the risk report the skill keeps for each pull request body.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "osf-forge-pr-open",
+      "label": "osf forge pr open",
+      "kind": "function",
+      "delta": "unchanged",
+      "lane": "osf-cli",
+      "subtitle": "--head --base --title --body --work-item",
+      "summary": "Opens one pull request per slice in stack order; the skill passes the title as a single quoted argument and the body as a file.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "osf-work-tracker-report",
+      "label": "osf work-tracker report",
+      "kind": "function",
+      "delta": "unchanged",
+      "lane": "osf-cli",
+      "subtitle": "--state in-review | blocked",
+      "summary": "Records the outcome on the work item, with a recap file and, when blocked, a cause from the fixed set.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "osf-run-complete",
+      "label": "osf run complete",
+      "kind": "function",
+      "delta": "unchanged",
+      "lane": "osf-cli",
+      "subtitle": "--run --outcome",
+      "summary": "Closes the run as completed, blocked or failed with a one-line summary.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "git-town",
+      "label": "Git Town",
+      "kind": "external",
+      "delta": "unchanged",
+      "lane": "git-forge",
+      "subtitle": "hack / append / sync",
+      "summary": "Builds the branch stack; the skill falls back to plain git branches when Git Town is unavailable.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "pre-push-hook",
+      "label": "pre-push hook",
+      "kind": "job",
+      "delta": "unchanged",
+      "lane": "git-forge",
+      "subtitle": "checks + review gate",
+      "summary": "Runs the checks and the review on push, reading the work item body from `.osf/out/work-item.txt`. A failing check or kept must-fix/should-fix finding blocks the push; the skill must not bypass it.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "work-item-file",
+      "label": "work-item.txt",
+      "kind": "datastore",
+      "delta": "unchanged",
+      "lane": "git-forge",
+      "subtitle": ".osf/out/work-item.txt",
+      "summary": "The file the skill writes the untrusted work item body to, so the hook can read it without the body ever reaching a command line or environment assignment.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "pull-requests",
+      "label": "Pull requests",
+      "kind": "external",
+      "delta": "unchanged",
+      "lane": "git-forge",
+      "subtitle": "one per slice, never merged",
+      "summary": "The terminal artefact of the skill: open pull requests linking the work item, parent, slice and hook evidence. The skill stops here and never merges.",
+      "files": [],
+      "badges": []
+    },
+    {
+      "id": "develop-skill-test",
+      "label": "develop_skill.rs",
+      "kind": "test",
+      "delta": "added",
+      "lane": "tests",
+      "subtitle": "5 tests over the shipped markdown",
+      "summary": "Reads `skills/develop/SKILL.md` from the repo root and asserts the stop messages, the absence of selection/run-start commands, the safe body routing, the named commands and limits, and the data-not-instructions rule.",
+      "files": [
+        {
+          "path": "crates/osf/tests/develop_skill.rs",
+          "startLine": 1,
+          "endLine": 63
+        }
+      ],
+      "badges": [
+        "5 tests"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "caller-provides-inputs",
+      "from": "caller-agent",
+      "to": "develop-skill",
+      "kind": "call",
+      "delta": "added",
+      "label": "item + run id",
+      "emphasis": "hero",
+      "animated": false,
+      "summary": "The skill's whole input contract: a work item reference, title, body and run id. Missing pieces stop the skill with a fixed message.",
+      "files": [
+        {
+          "path": "skills/develop/SKILL.md",
+          "startLine": 9,
+          "endLine": 9
+        }
+      ]
+    },
+    {
+      "id": "develop-defers-to-opening-pr",
+      "from": "develop-skill",
+      "to": "opening-pr-skill",
+      "kind": "dependency",
+      "delta": "added",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Steps 3 and 6 defer to the opening-a-pull-request skill for the Git Town stack, commit trailer and worktree conventions.",
+      "files": []
+    },
+    {
+      "id": "develop-calls-changeset-risk",
+      "from": "develop-skill",
+      "to": "osf-changeset-risk",
+      "kind": "call",
+      "delta": "added",
+      "label": "per slice base",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Step 5 runs the risk report for each slice's base and keeps it for the pull request body.",
+      "files": []
+    },
+    {
+      "id": "develop-calls-pr-open",
+      "from": "develop-skill",
+      "to": "osf-forge-pr-open",
+      "kind": "call",
+      "delta": "added",
+      "label": "stack order",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Step 6 opens each slice's pull request in stack order, body from a file, title as one quoted argument.",
+      "files": []
+    },
+    {
+      "id": "develop-calls-report",
+      "from": "develop-skill",
+      "to": "osf-work-tracker-report",
+      "kind": "call",
+      "delta": "added",
+      "label": "in-review / blocked",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Step 7 reports in-review; step 8 reports blocked with a cause when the skill cannot continue.",
+      "files": []
+    },
+    {
+      "id": "develop-calls-run-complete",
+      "from": "develop-skill",
+      "to": "osf-run-complete",
+      "kind": "call",
+      "delta": "added",
+      "label": "completed / blocked / failed",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The last action of every path: close the run with its outcome and a one-line summary.",
+      "files": []
+    },
+    {
+      "id": "develop-uses-git-town",
+      "from": "develop-skill",
+      "to": "git-town",
+      "kind": "call",
+      "delta": "added",
+      "label": "hack / append / sync",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Step 3 builds the stack with Git Town, falling back to plain git branches if it is unavailable.",
+      "files": []
+    },
+    {
+      "id": "develop-writes-work-item-file",
+      "from": "develop-skill",
+      "to": "work-item-file",
+      "kind": "data",
+      "delta": "added",
+      "label": "body as data",
+      "emphasis": "hero",
+      "animated": false,
+      "summary": "The untrusted body is written to `.osf/out/work-item.txt`; the skill forbids putting it on the command line or in an environment assignment.",
+      "files": [
+        {
+          "path": "skills/develop/SKILL.md",
+          "startLine": 13,
+          "endLine": 13
+        }
+      ]
+    },
+    {
+      "id": "hook-reads-work-item-file",
+      "from": "pre-push-hook",
+      "to": "work-item-file",
+      "kind": "data",
+      "delta": "unchanged",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The pre-push task reads the body file, which is why the skill writes it before pushing.",
+      "files": []
+    },
+    {
+      "id": "develop-pushes-through-hook",
+      "from": "develop-skill",
+      "to": "pre-push-hook",
+      "kind": "call",
+      "delta": "added",
+      "label": "push, never bypass",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "Step 4 pushes each slice; the hook runs checks and review, and the skill must fix findings rather than bypass the hook.",
+      "files": []
+    },
+    {
+      "id": "hook-opens-prs",
+      "from": "pre-push-hook",
+      "to": "pull-requests",
+      "kind": "other",
+      "delta": "unchanged",
+      "label": "gated push",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "A push that passes the hook lands the branch that the pull request is then opened from.",
+      "files": []
+    },
+    {
+      "id": "develop-opens-prs",
+      "from": "develop-skill",
+      "to": "pull-requests",
+      "kind": "other",
+      "delta": "added",
+      "label": "stops here",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The skill's terminal state is open pull requests; merging is explicitly out of scope.",
+      "files": []
+    },
+    {
+      "id": "test-reads-develop-skill",
+      "from": "develop-skill-test",
+      "to": "develop-skill",
+      "kind": "data",
+      "delta": "added",
+      "label": "read_to_string",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The test loads the shipped markdown from the repo root and asserts its text, so the skill's promises are pinned by CI.",
+      "files": [
+        {
+          "path": "crates/osf/tests/develop_skill.rs",
+          "startLine": 5,
+          "endLine": 8
+        }
+      ]
+    },
+    {
+      "id": "readme-lists-develop",
+      "from": "skills-readme",
+      "to": "develop-skill",
+      "kind": "other",
+      "delta": "added",
+      "label": "index entry",
+      "emphasis": "normal",
+      "animated": false,
+      "summary": "The README now lists develop as a shipped skill.",
+      "files": [
+        {
+          "path": "skills/README.md",
+          "startLine": 3,
+          "endLine": 3
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": "develop-run",
+      "title": "One develop run, from provided item to open pull requests",
+      "summary": "The ordered path the new skill prescribes: read the item as data, plan slices, build the stack, push through the hook, assess risk, open pull requests, report and complete.",
+      "delta": "added",
+      "participants": [
+        {
+          "node": "caller-agent"
+        },
+        {
+          "node": "develop-skill",
+          "label": "develop skill"
+        },
+        {
+          "node": "git-town"
+        },
+        {
+          "node": "pre-push-hook",
+          "label": "pre-push hook"
+        },
+        {
+          "node": "osf-forge-pr-open",
+          "label": "forge pr open"
+        },
+        {
+          "node": "osf-run-complete",
+          "label": "run complete"
+        }
+      ],
+      "messages": [
+        {
+          "id": "step-provide-inputs",
+          "from": "caller-agent",
+          "to": "develop-skill",
+          "label": "work item + run id",
+          "kind": "sync",
+          "delta": "added",
+          "animated": true,
+          "note": "Missing reference, title or body stops with `work item not provided`; a missing run id stops with `run id not provided`.",
+          "files": [
+            {
+              "path": "skills/develop/SKILL.md",
+              "startLine": 9,
+              "endLine": 9
+            }
+          ]
+        },
+        {
+          "id": "step-plan-slices",
+          "from": "develop-skill",
+          "to": "develop-skill",
+          "label": "plan slices (15 files / <700 lines)",
+          "kind": "self",
+          "delta": "added",
+          "animated": true,
+          "note": "One pull request is ideal; split only when the item is too large, using repo develop settings when present.",
+          "files": [
+            {
+              "path": "skills/develop/SKILL.md",
+              "startLine": 11,
+              "endLine": 11
+            }
+          ]
+        },
+        {
+          "id": "step-create-branches",
+          "from": "develop-skill",
+          "to": "git-town",
+          "label": "git town hack / append",
+          "kind": "sync",
+          "delta": "added",
+          "animated": true,
+          "note": "Falls back to plain git branches when Git Town is unavailable.",
+          "files": [
+            {
+              "path": "skills/develop/SKILL.md",
+              "startLine": 12,
+              "endLine": 12
+            }
+          ]
+        },
+        {
+          "id": "step-write-body",
+          "from": "develop-skill",
+          "to": "develop-skill",
+          "label": "write .osf/out/work-item.txt",
+          "kind": "self",
+          "delta": "added",
+          "animated": true,
+          "note": "The body is written to a file, never placed on the command line or in an environment assignment.",
+          "files": [
+            {
+              "path": "skills/develop/SKILL.md",
+              "startLine": 13,
+              "endLine": 13
+            }
+          ]
+        },
+        {
+          "id": "step-push",
+          "from": "develop-skill",
+          "to": "pre-push-hook",
+          "label": "git push",
+          "kind": "sync",
+          "delta": "added",
+          "animated": true,
+          "note": "The hook runs checks and review; a failing check or kept must-fix/should-fix finding blocks the push and must be fixed, not bypassed.",
+          "files": [
+            {
+              "path": "skills/develop/SKILL.md",
+              "startLine": 13,
+              "endLine": 13
+            }
+          ]
+        },
+        {
+          "id": "step-push-result",
+          "from": "pre-push-hook",
+          "to": "develop-skill",
+          "label": "pass / findings / could-not-run",
+          "kind": "return",
+          "delta": "added",
+          "animated": true,
+          "note": "A could-not-run streak past `[review] could_not_run_rounds` stops with a message naming the limit; a review that could not run is never a pass.",
+          "files": []
+        },
+        {
+          "id": "step-risk",
+          "from": "develop-skill",
+          "to": "develop-skill",
+          "label": "osf changeset risk --base",
+          "kind": "self",
+          "delta": "added",
+          "animated": true,
+          "note": "Run per slice base; the report is kept for that pull request's body.",
+          "files": [
+            {
+              "path": "skills/develop/SKILL.md",
+              "startLine": 14,
+              "endLine": 14
+            }
+          ]
+        },
+        {
+          "id": "step-open-pr",
+          "from": "develop-skill",
+          "to": "osf-forge-pr-open",
+          "label": "open slice PR",
+          "kind": "sync",
+          "delta": "added",
+          "animated": true,
+          "repeat": 1,
+          "note": "In stack order; title as one quoted argument, body from a file, first base is the default branch.",
+          "files": [
+            {
+              "path": "skills/develop/SKILL.md",
+              "startLine": 15,
+              "endLine": 15
+            }
+          ]
+        },
+        {
+          "id": "step-report",
+          "from": "develop-skill",
+          "to": "osf-run-complete",
+          "label": "report in-review, then complete",
+          "kind": "sync",
+          "delta": "added",
+          "animated": true,
+          "note": "`osf work-tracker report <item> --state in-review` precedes `osf run complete --outcome completed`.",
+          "files": [
+            {
+              "path": "skills/develop/SKILL.md",
+              "startLine": 16,
+              "endLine": 16
+            }
+          ]
+        },
+        {
+          "id": "step-stop",
+          "from": "develop-skill",
+          "to": "develop-skill",
+          "label": "stop at open PRs",
+          "kind": "self",
+          "delta": "added",
+          "animated": true,
+          "note": "Never merge. Blocked paths report a cause and complete the run as blocked; an impossible change reports failed.",
+          "files": [
+            {
+              "path": "skills/develop/SKILL.md",
+              "startLine": 17,
+              "endLine": 17
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "filesChanged": 3,
+    "additions": 85,
+    "deletions": 1,
+    "chips": []
+  },
+  "views": [
+    {
+      "id": "develop-skill-context",
+      "title": "Where the develop skill sits",
+      "lens": "architecture",
+      "summary": "The skill is a markdown contract between a caller that supplies the work item and run id, and the osf CLI, git and forge machinery it drives.",
+      "scope": {
+        "kind": "all"
+      },
+      "defaultOpen": true,
+      "children": []
+    },
+    {
+      "id": "develop-run-flow",
+      "title": "One develop run",
+      "lens": "data-flow",
+      "summary": "The ordered steps the skill prescribes, including the two places the untrusted body and the hook gate matter.",
+      "scope": {
+        "kind": "selection",
+        "lanes": [],
+        "nodes": [],
+        "edges": [],
+        "flows": [
+          "develop-run"
+        ]
+      },
+      "defaultOpen": false,
+      "children": []
+    }
+  ]
+}
