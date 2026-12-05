@@ -28,13 +28,15 @@ fn the_skill_leaves_selection_and_the_run_to_the_caller() {
 #[test]
 fn the_skill_routes_untrusted_text_safely_and_uses_the_hook() {
     let text = skill();
-    assert!(text.contains(".osf/out/work-item.txt"), "{text}");
-    assert!(!text.contains("OSF_WORK_ITEM"), "{text}");
+    assert!(text.contains("OSF_WORK_ITEM"), "{text}");
+    assert!(!text.contains(".osf/out/work-item.txt"), "{text}");
+    assert!(text.contains("Never write a work-item file"), "{text}");
     assert!(
         text.contains("Never put the body on the command line"),
         "{text}"
     );
-    assert!(text.contains("one quoted argument"), "{text}");
+    assert!(text.contains("--title \"$(cat <title file>)\""), "{text}");
+    assert!(text.contains("Never merge a pull request"), "{text}");
     assert!(text.contains("do not run a separate review step"), "{text}");
     assert!(!text.contains("--warn-only"), "{text}");
 }
@@ -43,11 +45,31 @@ fn the_skill_routes_untrusted_text_safely_and_uses_the_hook() {
 fn the_skill_names_the_commands_and_limits_it_requires() {
     let text = skill();
     for needle in [
+        "15 files",
         "fewer than 700 changed lines",
+        "plain git branches and `osf forge pr open`",
         "osf changeset risk --base <base>",
         "--body <body file>",
+        "the risk report",
+        "up to three times",
         "osf work-tracker report <item> --state in-review",
         "osf run complete --run <run id> --outcome completed",
+    ] {
+        assert!(text.contains(needle), "missing {needle}: {text}");
+    }
+}
+
+#[test]
+fn the_skill_maps_each_stop_cause_and_reports_a_blocked_run() {
+    let text = skill();
+    for needle in [
+        "`dependency` for an unmet dependency",
+        "`human` for a person's action",
+        "`clarification` for missing information",
+        "`ambiguous` for an ambiguous requirement",
+        "`capacity` for a git or forge failure that persists after three retries",
+        "--outcome blocked",
+        "--outcome failed",
     ] {
         assert!(text.contains(needle), "missing {needle}: {text}");
     }
