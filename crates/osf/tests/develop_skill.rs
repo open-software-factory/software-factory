@@ -54,6 +54,8 @@ fn the_skill_names_the_commands_and_limits_it_requires() {
         "up to three times",
         "osf work-tracker report <item> --state in-review",
         "osf run complete --run <run id> --outcome completed",
+        "osf work recap <item> --out .osf/out/recap.md",
+        "osf pr section write --pr <number> --name recap",
     ] {
         assert!(text.contains(needle), "missing {needle}: {text}");
     }

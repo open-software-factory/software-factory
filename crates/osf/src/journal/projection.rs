@@ -195,8 +195,8 @@ pub fn recap_text_with_cause(view: &WorkView, cause: Option<&str>) -> String {
     if let Some(cause) = cause {
         lines.push(format!("blocked: {cause}"));
     } else if view.state == Some(WorkItemState::Blocked) {
-        if let Some(cause) = view.cause {
-            lines.push(format!("blocked: {cause:?}").to_lowercase());
+        if let Some(ref cause) = view.cause {
+            lines.push(format!("blocked: {cause}"));
         }
     }
     for line in &view.recap {
