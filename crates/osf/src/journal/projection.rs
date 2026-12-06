@@ -184,8 +184,17 @@ pub fn work_view(state_dir: &std::path::Path, work_item: &str) -> Result<WorkVie
 /// work item and the pull request.
 #[must_use]
 pub fn recap_text(view: &WorkView) -> String {
+    recap_text_with_cause(view, None)
+}
+
+/// Like [`recap_text`], with an explicit blocked cause first even when the
+/// journal's latest state does not carry it.
+#[must_use]
+pub fn recap_text_with_cause(view: &WorkView, cause: Option<&str>) -> String {
     let mut lines = Vec::new();
-    if view.state == Some(WorkItemState::Blocked) {
+    if let Some(cause) = cause {
+        lines.push(format!("blocked: {cause}"));
+    } else if view.state == Some(WorkItemState::Blocked) {
         if let Some(cause) = view.cause {
             lines.push(format!("blocked: {cause:?}").to_lowercase());
         }

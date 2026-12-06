@@ -219,6 +219,24 @@ fn work_recap_puts_the_blocked_cause_first_and_writes_the_file() {
         format!("{text}")
     );
 }
- 553ac5e (Add the work recap command)
+
+#[test]
+fn work_recap_uses_an_explicit_cause() {
+    let dir = temp_dir("osf-cli-recap-cause");
+    journal::start_run(&dir, "run-1", ITEM, &Actor::system("test"), None, None)
+        .expect("run starts");
+    journal::complete_run(
+        &dir,
+        "run-1",
+        RunOutcome::Blocked,
+        "cannot reach the tracker",
+    )
+    .expect("run completes");
+    let output = run(&dir, &["work", "recap", ITEM, "--cause", "capacity"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.starts_with("blocked: capacity\ncannot reach the tracker"),
+        "{text}"
     );
 }

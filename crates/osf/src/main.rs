@@ -3529,6 +3529,9 @@ struct WorkRecapArgs {
     /// Write the recap to this file instead of standard output.
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Put this blocked cause on the first line.
+    #[arg(long)]
+    cause: Option<String>,
 }
 
 #[derive(Args)]
@@ -3671,7 +3674,7 @@ fn work_recap_cmd(args: &WorkRecapArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let text = journal::recap_text(&view);
+    let text = journal::recap_text_with_cause(&view, args.cause.as_deref());
     if let Some(path) = &args.out {
         match std::fs::write(path, format!("{text}\n")) {
             Ok(()) => ExitCode::SUCCESS,
