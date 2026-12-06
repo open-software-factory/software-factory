@@ -216,6 +216,42 @@ pub fn runs_for_work_item(state_dir: &Path, work_item: &str) -> Result<Vec<Strin
     }
 }
 
+/// Every work item in the index, with its runs in recorded order, sorted by
+/// work item. A missing index directory is an empty list; a malformed index
+/// file is an error.
+///
+/// # Errors
+/// Returns an error when the index directory or one of its files cannot be
+/// read, or a file is malformed.
+pub fn all_work_items(state_dir: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
+    let dir = state_dir.join("index");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "cannot read the index directory {}: {error}",
+                dir.display()
+            ))
+        }
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!("cannot read the index directory {}: {error}", dir.display())
+        })?;
+        let path = entry.path();
+        if path.extension().and_then(std::ffi::OsStr::to_str) != Some("json") {
+            continue;
+        }
+        if let Some(index) = read_index(&path)? {
+            out.push((index.work_item, index.runs));
+        }
+    }
+    out.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
