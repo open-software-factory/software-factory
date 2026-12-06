@@ -153,6 +153,13 @@ enum Command {
         #[command(subcommand)]
         action: WorkTrackerAction,
     },
+    /// Show one work item's state, jobs and recap from the journal.
+    Work {
+        #[command(subcommand)]
+        action: WorkAction,
+    },
+    /// Show every work item or run waiting on a person.
+    Attention(AttentionArgs),
 }
 
 #[derive(Subcommand)]
@@ -1023,6 +1030,8 @@ fn main() -> ExitCode {
         Command::Doctor(args) => doctor_cmd(args, cli.config.as_deref()),
         Command::Forge { action } => forge_cmd(action),
         Command::WorkTracker { action } => work_tracker_cmd(action),
+        Command::Work { action } => work_cmd(action),
+        Command::Attention(args) => attention_cmd(args),
     }
 }
 
@@ -3500,6 +3509,37 @@ enum RunAction {
     Start(RunStartArgs),
     /// Complete a run and append its run-complete event.
     Complete(RunCompleteArgs),
+    /// Show one run's events folded by the recorder, or raw with --raw.
+    Show(RunShowArgs),
+}
+
+#[derive(Subcommand)]
+enum WorkAction {
+    /// Show a work item's state, jobs and recap.
+    Show(WorkShowArgs),
+}
+
+#[derive(Args)]
+struct WorkShowArgs {
+    /// The provider-qualified work item.
+    /// For example, github:open-software-factory/software-factory#1.
+    work_item: String,
+}
+
+#[derive(Args)]
+struct RunShowArgs {
+    /// The run id.
+    run: String,
+    /// Print each raw journal event as JSON instead of the folded view.
+    #[arg(long)]
+    raw: bool,
+}
+
+#[derive(Args)]
+struct AttentionArgs {
+    /// Print one machine-readable line per item instead of the human view.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -3507,7 +3547,8 @@ struct RunStartArgs {
     /// The run id. Generated when omitted.
     #[arg(long)]
     run: Option<String>,
-    /// The provider-qualified work item, such as github:open-software-factory/software-factory#1.
+    /// The provider-qualified work item.
+    /// For example, github:open-software-factory/software-factory#1.
     #[arg(long)]
     work_item: String,
     /// The builder agent. Defaults to the configured builder.
@@ -3550,7 +3591,156 @@ fn run_cmd(action: &RunAction) -> ExitCode {
     match action {
         RunAction::Start(args) => run_start_cmd(args),
         RunAction::Complete(args) => run_complete_cmd(args),
+        RunAction::Show(args) => run_show_cmd(args),
     }
+}
+
+fn run_show_cmd(args: &RunShowArgs) -> ExitCode {
+    let state = match journal::state_dir() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("osf run show: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    if args.raw {
+        return match journal::run_events(&state, &args.run) {
+            Ok(events) => {
+                for event in events {
+                    match serde_json::to_string(&event) {
+                        Ok(line) => println!("{line}"),
+                        Err(error) => {
+                            eprintln!("osf run show: {error}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("osf run show: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    match journal::run_lines(&state, &args.run) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("osf run show: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn work_cmd(action: &WorkAction) -> ExitCode {
+    match action {
+        WorkAction::Show(args) => work_show_cmd(args),
+    }
+}
+
+fn work_show_cmd(args: &WorkShowArgs) -> ExitCode {
+    let state = match journal::state_dir() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("osf work show: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let view = match journal::work_view(&state, &args.work_item) {
+        Ok(view) => view,
+        Err(error) => {
+            eprintln!("osf work show: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    println!("work: {}", view.work_item);
+    match view.state {
+        Some(state) => println!("state: {}", journal::state_name(state)),
+        None => println!("state: unknown"),
+    }
+    if let Some(cause) = view.cause {
+        println!("cause: {cause:?}");
+    }
+    println!("jobs:");
+    for job in &view.jobs {
+        let state = job
+            .state
+            .map_or_else(|| "unknown".to_string(), journal::state_name);
+        let outcome = job.outcome.map_or_else(
+            || "running".to_string(),
+            |outcome| format!("{outcome:?}").to_lowercase(),
+        );
+        println!(
+            "  {} {} {} [{}]",
+            job.run,
+            state,
+            outcome,
+            short_hash(&job.event_hash)
+        );
+        if let Some(summary) = &job.summary {
+            println!("    {summary}");
+        }
+    }
+    println!("recap:");
+    for line in &view.recap {
+        println!("  {} [{}]", line.text, short_hash(&line.event_hash));
+    }
+    ExitCode::SUCCESS
+}
+
+fn attention_cmd(args: &AttentionArgs) -> ExitCode {
+    let state = match journal::state_dir() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("osf attention: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .unwrap_or(0);
+    match journal::attention(&state) {
+        Ok(items) => {
+            for item in items {
+                if args.json {
+                    println!(
+                        "{{\"work_item\":\"{}\",\"run\":\"{}\",\"cause\":\"{}\",\"summary\":\"{}\",\"timestamp_ms\":{}}}",
+                        item.work_item.as_deref().unwrap_or(""),
+                        item.run,
+                        item.cause.replace('"', "\\\""),
+                        item.summary.replace('"', "\\\""),
+                        item.timestamp_ms
+                    );
+                } else {
+                    let age = now.saturating_sub(item.timestamp_ms) / 1000;
+                    println!(
+                        "{} / {} ({}, {}s): {}",
+                        item.work_item.as_deref().unwrap_or("(no work item)"),
+                        item.run,
+                        item.cause,
+                        age,
+                        item.summary
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("osf attention: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn short_hash(hash: &str) -> &str {
+    hash.get(..8).unwrap_or(hash)
 }
 
 fn run_start_cmd(args: &RunStartArgs) -> ExitCode {
