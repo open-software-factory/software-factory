@@ -3503,6 +3503,15 @@ enum RunOutcomeArg {
     Failed,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum BlockedCauseArg {
+    Dependency,
+    Human,
+    Clarification,
+    Ambiguous,
+    Capacity,
+}
+
 #[derive(Subcommand)]
 enum RunAction {
     /// Start a run and append its run-started event.
@@ -3597,6 +3606,9 @@ struct RunCompleteArgs {
     /// A short summary of the run.
     #[arg(long)]
     summary: String,
+    /// Why the run is blocked; recorded in the journal before the completion.
+    #[arg(long, value_enum)]
+    cause: Option<BlockedCauseArg>,
     /// How to print the result: human or json.
     #[arg(long, value_enum)]
     format: Option<RunFormat>,
@@ -3869,6 +3881,13 @@ fn run_complete_cmd(args: &RunCompleteArgs) -> ExitCode {
         RunOutcomeArg::Blocked => journal::RunOutcome::Blocked,
         RunOutcomeArg::Failed => journal::RunOutcome::Failed,
     };
+    let cause = args.cause.map(|cause| match cause {
+        BlockedCauseArg::Dependency => journal::BlockedCause::Dependency,
+        BlockedCauseArg::Human => journal::BlockedCause::Human,
+        BlockedCauseArg::Clarification => journal::BlockedCause::Clarification,
+        BlockedCauseArg::Ambiguous => journal::BlockedCause::Ambiguous,
+        BlockedCauseArg::Capacity => journal::BlockedCause::Capacity,
+    });
     let state = match journal::state_dir() {
         Ok(state) => state,
         Err(error) => {
@@ -3876,13 +3895,14 @@ fn run_complete_cmd(args: &RunCompleteArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let event = match journal::complete_run(&state, &args.run, outcome, &args.summary) {
-        Ok(event) => event,
-        Err(error) => {
-            eprintln!("osf run complete: {error}");
-            return ExitCode::from(1);
-        }
-    };
+    let event =
+        match journal::complete_run_with_cause(&state, &args.run, outcome, &args.summary, cause) {
+            Ok(event) => event,
+            Err(error) => {
+                eprintln!("osf run complete: {error}");
+                return ExitCode::from(1);
+            }
+        };
     match args.format.unwrap_or(RunFormat::Human) {
         RunFormat::Json => {
             println!(

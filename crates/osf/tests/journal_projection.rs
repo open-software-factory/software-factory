@@ -114,6 +114,42 @@ fn a_broken_chain_is_reported_and_the_command_fails() {
 }
 
 #[test]
+fn run_complete_records_the_cause_for_the_recap() {
+    let dir = temp_dir("osf-cli-real-cause");
+    journal::start_run(&dir, "run-cause", ITEM, &Actor::system("test"), None, None)
+        .expect("run starts");
+    let completed = run(
+        &dir,
+        &[
+            "run",
+            "complete",
+            "--run",
+            "run-cause",
+            "--outcome",
+            "blocked",
+            "--cause",
+            "dependency",
+            "--summary",
+            "waiting on the API",
+        ],
+    );
+    assert!(completed.status.success(), "{completed:?}");
+    let show = run(&dir, &["work", "show", ITEM]);
+    assert!(show.status.success(), "{show:?}");
+    let show = String::from_utf8_lossy(&show.stdout);
+    assert!(show.contains("cause: dependency"), "{show}");
+    assert!(show.contains("blocked: dependency"), "{show}");
+    let block = show.split("recap:\n").nth(1).expect("recap block");
+    let recap = run(&dir, &["work", "recap", ITEM]);
+    assert!(recap.status.success(), "{recap:?}");
+    assert_eq!(
+        block.trim_end(),
+        String::from_utf8_lossy(&recap.stdout).trim_end(),
+        "{show}"
+    );
+}
+
+#[test]
 fn a_real_blocked_run_is_blocked_without_a_state_change() {
     let dir = temp_dir("osf-cli-real-blocked");
     journal::start_run(&dir, "run-real", ITEM, &Actor::system("test"), None, None)
