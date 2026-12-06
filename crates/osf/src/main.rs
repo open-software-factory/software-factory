@@ -3664,7 +3664,7 @@ fn work_show_cmd(args: &WorkShowArgs) -> ExitCode {
         None => println!("state: unknown"),
     }
     if let Some(cause) = view.cause {
-        println!("cause: {cause:?}");
+        println!("cause: {cause}");
     }
     println!("jobs:");
     for job in &view.jobs {
@@ -3710,14 +3710,13 @@ fn attention_cmd(args: &AttentionArgs) -> ExitCode {
         Ok(items) => {
             for item in items {
                 if args.json {
-                    println!(
-                        "{{\"work_item\":\"{}\",\"run\":\"{}\",\"cause\":\"{}\",\"summary\":\"{}\",\"timestamp_ms\":{}}}",
-                        item.work_item.as_deref().unwrap_or(""),
-                        item.run,
-                        item.cause.replace('"', "\\\""),
-                        item.summary.replace('"', "\\\""),
-                        item.timestamp_ms
-                    );
+                    match serde_json::to_string(&item) {
+                        Ok(text) => println!("{text}"),
+                        Err(error) => {
+                            eprintln!("osf attention: {error}");
+                            return ExitCode::from(2);
+                        }
+                    }
                 } else {
                     let age = now.saturating_sub(item.timestamp_ms) / 1000;
                     println!(

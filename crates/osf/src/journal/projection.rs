@@ -4,7 +4,7 @@
 
 use super::index::all_work_items;
 use super::{
-    read_run, runs_for_work_item, BlockedCause, Event, Payload, RunOutcome, StateChange,
+    read_run, runs_for_work_item, BlockedCause, CheckResult, Event, Payload, RunOutcome, Severity,
     WorkItemState,
 };
 
@@ -30,13 +30,15 @@ pub struct JobView {
 pub struct WorkView {
     pub work_item: String,
     pub state: Option<WorkItemState>,
-    pub cause: Option<BlockedCause>,
+    pub cause: Option<String>,
+    pub state_timestamp_ms: Option<u64>,
+    pub attention_summary: Option<String>,
     pub jobs: Vec<JobView>,
     pub recap: Vec<RecapLine>,
 }
 
 /// One item waiting on a person.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AttentionItem {
     pub work_item: Option<String>,
     pub run: String,
@@ -54,6 +56,51 @@ pub fn state_name(state: WorkItemState) -> String {
         .unwrap_or_else(|| format!("{state:?}"))
 }
 
+fn cause_name(cause: BlockedCause) -> String {
+    match cause {
+        BlockedCause::Dependency => "dependency",
+        BlockedCause::Human => "human",
+        BlockedCause::Clarification => "clarification",
+        BlockedCause::Ambiguous => "ambiguous",
+        BlockedCause::Capacity => "capacity",
+    }
+    .to_string()
+}
+
+fn outcome_state(outcome: RunOutcome) -> WorkItemState {
+    match outcome {
+        RunOutcome::Completed => WorkItemState::InReview,
+        RunOutcome::Blocked => WorkItemState::Blocked,
+        RunOutcome::Failed => WorkItemState::Failed,
+    }
+}
+
+fn check_result_name(result: CheckResult) -> &'static str {
+    match result {
+        CheckResult::Passed => "passed",
+        CheckResult::Failed => "failed",
+        CheckResult::Skipped => "skipped",
+        CheckResult::CouldNotRun => "could-not-run",
+        CheckResult::NothingToCheck => "nothing-to-check",
+    }
+}
+
+fn severity_name(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+        Severity::Note => "note",
+    }
+}
+
+fn outcome_name(outcome: RunOutcome) -> &'static str {
+    match outcome {
+        RunOutcome::Completed => "completed",
+        RunOutcome::Blocked => "blocked",
+        RunOutcome::Failed => "failed",
+    }
+}
+
 /// The work item's latest state, its jobs in recorded order, and its latest
 /// recap. A broken journal is an error, never a clean view.
 ///
@@ -64,10 +111,12 @@ pub fn work_view(state_dir: &std::path::Path, work_item: &str) -> Result<WorkVie
     let runs = runs_for_work_item(state_dir, work_item)?;
     let mut state = None;
     let mut cause = None;
+    let mut state_timestamp_ms = None;
+    let mut attention_summary = None;
     let mut jobs = Vec::new();
     let mut recap: Vec<RecapLine> = Vec::new();
     for run in runs {
-        let journal = read_run(state_dir, &run).map_err(|error| error.to_string())?;
+        let journal = read_run(state_dir, &run).map_err(|error| format!("run '{run}': {error}"))?;
         let mut job = JobView {
             run: run.clone(),
             state: None,
@@ -80,12 +129,23 @@ pub fn work_view(state_dir: &std::path::Path, work_item: &str) -> Result<WorkVie
                 Payload::StateChange(change) => {
                     job.state = Some(change.to);
                     state = Some(change.to);
-                    cause = change.cause;
+                    cause = change.cause.map(cause_name);
+                    state_timestamp_ms = Some(event.timestamp_ms);
                 }
                 Payload::RunComplete(complete) => {
                     job.outcome = Some(complete.outcome);
                     job.summary = Some(complete.summary.clone());
                     job.event_hash.clone_from(&event.hash);
+                    job.state = Some(outcome_state(complete.outcome));
+                    state = job.state;
+                    state_timestamp_ms = Some(event.timestamp_ms);
+                    if complete.outcome == RunOutcome::Blocked {
+                        if cause.is_none() {
+                            cause = Some("unknown".to_string());
+                        }
+                    } else {
+                        cause = None;
+                    }
                     recap = complete
                         .summary
                         .lines()
@@ -97,10 +157,11 @@ pub fn work_view(state_dir: &std::path::Path, work_item: &str) -> Result<WorkVie
                         .collect();
                 }
                 Payload::Attention(attention) => {
-                    cause = Some(BlockedCause::Human);
-                    if !attention.summary.is_empty() {
-                        state = Some(WorkItemState::Blocked);
-                    }
+                    job.state = Some(WorkItemState::Blocked);
+                    state = job.state;
+                    state_timestamp_ms = Some(event.timestamp_ms);
+                    cause = Some(attention.cause.clone());
+                    attention_summary = Some(attention.summary.clone());
                 }
                 _ => {}
             }
@@ -111,6 +172,8 @@ pub fn work_view(state_dir: &std::path::Path, work_item: &str) -> Result<WorkVie
         work_item: work_item.to_string(),
         state,
         cause,
+        state_timestamp_ms,
+        attention_summary,
         jobs,
         recap,
     })
@@ -146,51 +209,68 @@ pub fn run_events(state_dir: &std::path::Path, run: &str) -> Result<Vec<Event>, 
 pub fn attention(state_dir: &std::path::Path) -> Result<Vec<AttentionItem>, String> {
     let mut items = Vec::new();
     for (work_item, runs) in all_work_items(state_dir)? {
+        let view = work_view(state_dir, &work_item)?;
+        let mut blocked_run = None;
+        if view.state == Some(WorkItemState::Blocked) {
+            let run = view
+                .jobs
+                .last()
+                .map(|job| job.run.clone())
+                .or_else(|| runs.last().cloned())
+                .unwrap_or_default();
+            blocked_run = Some(run.clone());
+            items.push(AttentionItem {
+                work_item: Some(work_item.clone()),
+                run,
+                cause: view.cause.clone().unwrap_or_else(|| "unknown".to_string()),
+                summary: view
+                    .attention_summary
+                    .clone()
+                    .or_else(|| view.recap.first().map(|line| line.text.clone()))
+                    .unwrap_or_default()
+                    .replace('\n', " "),
+                timestamp_ms: view.state_timestamp_ms.unwrap_or(0),
+            });
+        }
         for run in runs {
-            let journal = read_run(state_dir, &run).map_err(|error| error.to_string())?;
-            let mut latest_state: Option<StateChange> = None;
+            if blocked_run.as_deref() == Some(run.as_str()) {
+                continue;
+            }
+            let journal = read_run(state_dir, &run)
+                .map_err(|error| format!("run '{run}' for work item '{work_item}': {error}"))?;
             let mut held: Option<AttentionItem> = None;
-            let mut complete_after_attention = false;
+            let mut cleared = false;
             for event in &journal.events {
                 match &event.payload {
-                    Payload::StateChange(change) => latest_state = Some(change.clone()),
                     Payload::Attention(attention) => {
                         held = Some(AttentionItem {
                             work_item: Some(work_item.clone()),
                             run: run.clone(),
                             cause: attention.cause.clone(),
-                            summary: attention.summary.clone(),
+                            summary: attention.summary.replace('\n', " "),
                             timestamp_ms: event.timestamp_ms,
                         });
-                        complete_after_attention = false;
+                        cleared = false;
                     }
-                    Payload::RunComplete(_) => complete_after_attention = true,
+                    Payload::RunComplete(_) => cleared = true,
+                    Payload::StateChange(change) if change.to != WorkItemState::Blocked => {
+                        cleared = true;
+                    }
                     _ => {}
                 }
             }
-            if let Some(change) = latest_state {
-                if change.to == WorkItemState::Blocked {
-                    let held_item = held.clone();
-                    items.push(held_item.unwrap_or(AttentionItem {
-                        work_item: Some(work_item.clone()),
-                        run: run.clone(),
-                        cause: change.cause.map_or_else(
-                            || "unknown".to_string(),
-                            |cause| format!("{cause:?}").to_lowercase(),
-                        ),
-                        summary: String::new(),
-                        timestamp_ms: 0,
-                    }));
-                }
-            }
             if let Some(item) = held {
-                if !complete_after_attention && !items.iter().any(|existing| existing == &item) {
+                if !cleared && !items.iter().any(|existing| existing == &item) {
                     items.push(item);
                 }
             }
         }
     }
-    items.sort_by_key(|item| item.timestamp_ms);
+    items.sort_by(|left, right| {
+        left.timestamp_ms
+            .cmp(&right.timestamp_ms)
+            .then_with(|| left.work_item.cmp(&right.work_item))
+    });
     Ok(items)
 }
 
@@ -201,15 +281,19 @@ fn event_line(event: &Event) -> String {
             started.title.as_deref().unwrap_or("(untitled)")
         ),
         Payload::Verification(check) => {
-            format!("check: {} ({:?})", check.check, check.result)
+            format!(
+                "check: {} ({})",
+                check.check,
+                check_result_name(check.result)
+            )
         }
         Payload::Review(review) => format!(
-            "review: {} round {} with {} finding(s)",
+            "code-review: {} round {} with {} finding(s)",
             review.scope, review.round, review.findings
         ),
         Payload::Finding(finding) => format!(
             "finding: {} {} {}: {}",
-            format!("{:?}", finding.severity).to_lowercase(),
+            severity_name(finding.severity),
             finding.action,
             finding.rule,
             finding.message
@@ -219,7 +303,7 @@ fn event_line(event: &Event) -> String {
         }
         Payload::RunComplete(complete) => format!(
             "run complete: {} - {}",
-            format!("{:?}", complete.outcome).to_lowercase(),
+            outcome_name(complete.outcome),
             complete.summary
         ),
         Payload::Attention(attention) => {
@@ -227,12 +311,27 @@ fn event_line(event: &Event) -> String {
         }
         Payload::CheckpointComplete(checkpoint) => {
             format!(
-                "checkpoint: {} ({:?})",
-                checkpoint.checkpoint, checkpoint.result
+                "checkpoint: {} ({})",
+                checkpoint.checkpoint,
+                check_result_name(checkpoint.result)
             )
         }
-        Payload::ReviewAnswer(answer) => format!("review answer: {}", answer.reviewer),
-        Payload::ReviewDecision(decision) => format!("review decision: {decision:?}"),
+        Payload::ReviewAnswer(answer) => format!(
+            "code-review answer: {} / {} / {} / round {}",
+            answer.lens, answer.reviewer, answer.result, answer.round
+        ),
+        Payload::ReviewDecision(decision) => {
+            let lenses = decision
+                .lenses
+                .iter()
+                .map(|(lens, result)| format!("{lens}={result}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "code-review decision: {} score={:?} threshold={:?} lenses=[{}]",
+                decision.verdict, decision.score, decision.threshold, lenses
+            )
+        }
     }
 }
 #[cfg(test)]
