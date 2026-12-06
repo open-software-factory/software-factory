@@ -404,7 +404,7 @@ mod tests {
             view.jobs.first().and_then(|job| job.outcome),
             Some(RunOutcome::Failed)
         );
-        assert!(attention(&dir).expect("attention reads").is_empty());
+        assert_eq!(attention(&dir).expect("attention reads").len(), 0);
     }
 
     #[test]
