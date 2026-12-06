@@ -1,7 +1,8 @@
 //! The journal projections through the real binary: work show, run show and attention.
 
 use osf::journal::{
-    self, Actor, BlockedCause, Journal, Payload, RunOutcome, StateChange, WorkItemState,
+    self, Actor, Attention, BlockedCause, EvidenceGrade, Journal, Payload, RunOutcome, StateChange,
+    WorkItemState,
 };
 use std::process::Command;
 
@@ -109,5 +110,93 @@ fn a_broken_chain_is_reported_and_the_command_fails() {
     assert!(
         !String::from_utf8_lossy(&output.stderr).is_empty(),
         "{output:?}"
+    );
+}
+
+#[test]
+fn a_real_blocked_run_is_blocked_without_a_state_change() {
+    let dir = temp_dir("osf-cli-real-blocked");
+    journal::start_run(&dir, "run-real", ITEM, &Actor::system("test"), None, None)
+        .expect("run starts");
+    journal::complete_run(&dir, "run-real", RunOutcome::Blocked, "waiting on a person")
+        .expect("run completes");
+    let show = run(&dir, &["work", "show", ITEM]);
+    assert!(show.status.success(), "{show:?}");
+    let text = String::from_utf8_lossy(&show.stdout);
+    assert!(text.contains("state: blocked"), "{text}");
+    let attention = run(&dir, &["attention"]);
+    assert!(attention.status.success(), "{attention:?}");
+    assert!(
+        String::from_utf8_lossy(&attention.stdout).contains("run-real"),
+        "{attention:?}"
+    );
+}
+
+#[test]
+fn a_later_completed_run_clears_an_older_blocked_run() {
+    let dir = temp_dir("osf-cli-later-run");
+    journal::start_run(&dir, "run-a", ITEM, &Actor::system("test"), None, None)
+        .expect("run a starts");
+    journal::complete_run(&dir, "run-a", RunOutcome::Blocked, "waiting").expect("run a completes");
+    journal::start_run(&dir, "run-b", ITEM, &Actor::system("test"), None, None)
+        .expect("run b starts");
+    let mut journal = Journal::open_append(&dir, "run-b").expect("append opens");
+    journal
+        .append(
+            &Actor::system("test"),
+            2,
+            Payload::StateChange(StateChange {
+                from: Some(WorkItemState::Blocked),
+                to: WorkItemState::InProgress,
+                cause: None,
+            }),
+        )
+        .expect("state appends");
+    drop(journal);
+    journal::complete_run(&dir, "run-b", RunOutcome::Completed, "done").expect("run b completes");
+    let attention = run(&dir, &["attention"]);
+    assert!(attention.status.success(), "{attention:?}");
+    assert!(
+        String::from_utf8_lossy(&attention.stdout).trim().is_empty(),
+        "{attention:?}"
+    );
+}
+
+#[test]
+fn a_held_run_without_a_complete_is_attention() {
+    let dir = temp_dir("osf-cli-held");
+    journal::start_run(&dir, "run-held", ITEM, &Actor::system("test"), None, None)
+        .expect("run starts");
+    let mut journal = Journal::open_append(&dir, "run-held").expect("append opens");
+    journal
+        .append(
+            &Actor::system("test"),
+            2,
+            Payload::Attention(Attention {
+                cause: "dependency".to_string(),
+                summary: "needs the API\nand a key".to_string(),
+                grade: EvidenceGrade::Observed,
+            }),
+        )
+        .expect("attention appends");
+    drop(journal);
+    let output = run(&dir, &["attention", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    let line = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(line.trim()).expect("valid json");
+    assert_eq!(
+        value.get("cause").and_then(serde_json::Value::as_str),
+        Some("dependency"),
+        "{value}"
+    );
+    assert_eq!(
+        value.get("run").and_then(serde_json::Value::as_str),
+        Some("run-held"),
+        "{value}"
+    );
+    assert_eq!(
+        value.get("summary").and_then(serde_json::Value::as_str),
+        Some("needs the API and a key"),
+        "{value}"
     );
 }
