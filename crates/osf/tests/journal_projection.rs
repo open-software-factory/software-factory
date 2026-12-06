@@ -208,7 +208,10 @@ fn work_recap_puts_the_blocked_cause_first_and_writes_the_file() {
     let output = run(&dir, &["work", "recap", ITEM]);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.starts_with("blocked: human\nneeds a person"), "{text}");
+    assert!(
+        text.starts_with("blocked: human\n  needs a person ["),
+        "{text}"
+    );
     let path = dir.join("recap.md");
     let written = run(
         &dir,
@@ -218,6 +221,23 @@ fn work_recap_puts_the_blocked_cause_first_and_writes_the_file() {
     assert_eq!(
         std::fs::read_to_string(&path).expect("recap reads"),
         format!("{text}")
+    );
+}
+
+#[test]
+fn work_recap_matches_the_work_show_recap_block() {
+    let dir = temp_dir("osf-cli-recap-match");
+    blocked_run(&dir);
+    let show = run(&dir, &["work", "show", ITEM]);
+    assert!(show.status.success(), "{show:?}");
+    let show = String::from_utf8_lossy(&show.stdout);
+    let block = show.split("recap:\n").nth(1).expect("recap block");
+    let recap = run(&dir, &["work", "recap", ITEM]);
+    assert!(recap.status.success(), "{recap:?}");
+    assert_eq!(
+        block.trim_end(),
+        String::from_utf8_lossy(&recap.stdout).trim_end(),
+        "{show}"
     );
 }
 
@@ -237,7 +257,7 @@ fn work_recap_uses_an_explicit_cause() {
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
-        text.starts_with("blocked: capacity\ncannot reach the tracker"),
+        text.starts_with("blocked: capacity\n  cannot reach the tracker ["),
         "{text}"
     );
 }

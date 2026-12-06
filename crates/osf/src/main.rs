@@ -3709,7 +3709,7 @@ fn work_show_cmd(args: &WorkShowArgs) -> ExitCode {
         Some(state) => println!("state: {}", journal::state_name(state)),
         None => println!("state: unknown"),
     }
-    if let Some(cause) = view.cause {
+    if let Some(ref cause) = view.cause {
         println!("cause: {cause}");
     }
     println!("jobs:");
@@ -3733,9 +3733,7 @@ fn work_show_cmd(args: &WorkShowArgs) -> ExitCode {
         }
     }
     println!("recap:");
-    for line in &view.recap {
-        println!("  {} [{}]", line.text, short_hash(&line.event_hash));
-    }
+    println!("{}", journal::recap_text(&view));
     ExitCode::SUCCESS
 }
 

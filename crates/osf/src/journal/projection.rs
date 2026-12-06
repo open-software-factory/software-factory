@@ -50,21 +50,24 @@ pub struct AttentionItem {
 /// The display name of a state, using the journal's kebab-case spelling.
 #[must_use]
 pub fn state_name(state: WorkItemState) -> String {
-    serde_json::to_value(state)
+    enum_name(state)
+}
+
+/// The journal enum's kebab-case name. The serde rename is the one source,
+/// so a new variant cannot drift from a hand-written match.
+fn enum_name<T: serde::Serialize + std::fmt::Debug>(value: T) -> String {
+    serde_json::to_value(&value)
         .ok()
         .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| format!("{state:?}"))
+        .unwrap_or_else(|| format!("{value:?}"))
+}
+
+fn short_hash(hash: &str) -> &str {
+    hash.get(..8).unwrap_or(hash)
 }
 
 fn cause_name(cause: BlockedCause) -> String {
-    match cause {
-        BlockedCause::Dependency => "dependency",
-        BlockedCause::Human => "human",
-        BlockedCause::Clarification => "clarification",
-        BlockedCause::Ambiguous => "ambiguous",
-        BlockedCause::Capacity => "capacity",
-    }
-    .to_string()
+    enum_name(cause)
 }
 
 fn outcome_state(outcome: RunOutcome) -> WorkItemState {
@@ -75,30 +78,16 @@ fn outcome_state(outcome: RunOutcome) -> WorkItemState {
     }
 }
 
-fn check_result_name(result: CheckResult) -> &'static str {
-    match result {
-        CheckResult::Passed => "passed",
-        CheckResult::Failed => "failed",
-        CheckResult::Skipped => "skipped",
-        CheckResult::CouldNotRun => "could-not-run",
-        CheckResult::NothingToCheck => "nothing-to-check",
-    }
+fn check_result_name(result: CheckResult) -> String {
+    enum_name(result)
 }
 
-fn severity_name(severity: Severity) -> &'static str {
-    match severity {
-        Severity::Error => "error",
-        Severity::Warning => "warning",
-        Severity::Note => "note",
-    }
+fn severity_name(severity: Severity) -> String {
+    enum_name(severity)
 }
 
-fn outcome_name(outcome: RunOutcome) -> &'static str {
-    match outcome {
-        RunOutcome::Completed => "completed",
-        RunOutcome::Blocked => "blocked",
-        RunOutcome::Failed => "failed",
-    }
+fn outcome_name(outcome: RunOutcome) -> String {
+    enum_name(outcome)
 }
 
 /// The work item's latest state, its jobs in recorded order, and its latest
@@ -200,7 +189,11 @@ pub fn recap_text_with_cause(view: &WorkView, cause: Option<&str>) -> String {
         }
     }
     for line in &view.recap {
-        lines.push(line.text.clone());
+        lines.push(format!(
+            "  {} [{}]",
+            line.text,
+            short_hash(&line.event_hash)
+        ));
     }
     if lines.is_empty() {
         lines.push("no recap recorded".to_string());
@@ -381,6 +374,37 @@ mod tests {
             None,
         )
         .expect("run starts");
+    }
+
+    #[test]
+    fn journal_enum_names_are_kebab_case() {
+        assert_eq!(check_result_name(CheckResult::CouldNotRun), "could-not-run");
+        assert_eq!(
+            check_result_name(CheckResult::NothingToCheck),
+            "nothing-to-check"
+        );
+        assert_eq!(outcome_name(RunOutcome::Blocked), "blocked");
+        assert_eq!(severity_name(Severity::Warning), "warning");
+        assert_eq!(cause_name(BlockedCause::Dependency), "dependency");
+        assert_eq!(cause_name(BlockedCause::Human), "human");
+        assert_eq!(cause_name(BlockedCause::Clarification), "clarification");
+        assert_eq!(cause_name(BlockedCause::Ambiguous), "ambiguous");
+        assert_eq!(cause_name(BlockedCause::Capacity), "capacity");
+    }
+
+    #[test]
+    fn a_failed_run_sets_failed_state_and_is_not_attention() {
+        let dir = TempDir::new("osf-projection-failed");
+        started(&dir, "run-failed");
+        journal::complete_run(&dir, "run-failed", RunOutcome::Failed, "gave up")
+            .expect("run completes");
+        let view = work_view(&dir, ITEM).expect("view reads");
+        assert_eq!(view.state, Some(WorkItemState::Failed));
+        assert_eq!(
+            view.jobs.first().and_then(|job| job.outcome),
+            Some(RunOutcome::Failed)
+        );
+        assert!(attention(&dir).expect("attention reads").is_empty());
     }
 
     #[test]
