@@ -3517,6 +3517,18 @@ enum RunAction {
 enum WorkAction {
     /// Show a work item's state, jobs and recap.
     Show(WorkShowArgs),
+    /// Print or write the recap text a job reports.
+    Recap(WorkRecapArgs),
+}
+
+#[derive(Args)]
+struct WorkRecapArgs {
+    /// The provider-qualified work item.
+    /// For example, github:open-software-factory/software-factory#1.
+    work_item: String,
+    /// Write the recap to this file instead of standard output.
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -3640,6 +3652,37 @@ fn run_show_cmd(args: &RunShowArgs) -> ExitCode {
 fn work_cmd(action: &WorkAction) -> ExitCode {
     match action {
         WorkAction::Show(args) => work_show_cmd(args),
+        WorkAction::Recap(args) => work_recap_cmd(args),
+    }
+}
+
+fn work_recap_cmd(args: &WorkRecapArgs) -> ExitCode {
+    let state = match journal::state_dir() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("osf work recap: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let view = match journal::work_view(&state, &args.work_item) {
+        Ok(view) => view,
+        Err(error) => {
+            eprintln!("osf work recap: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let text = journal::recap_text(&view);
+    if let Some(path) = &args.out {
+        match std::fs::write(path, format!("{text}\n")) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("osf work recap: cannot write {}: {error}", path.display());
+                ExitCode::from(2)
+            }
+        }
+    } else {
+        println!("{text}");
+        ExitCode::SUCCESS
     }
 }
 

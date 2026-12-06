@@ -20,8 +20,8 @@ pub(crate) use hash::sha256_hex;
 pub use hash::{event_hash, HashInput};
 pub use index::{all_work_items, record_run, runs_for_work_item};
 pub use projection::{
-    attention, run_events, run_lines, state_name, work_view, AttentionItem, JobView, RecapLine,
-    WorkView,
+    attention, recap_text, run_events, run_lines, state_name, work_view, AttentionItem, JobView,
+    RecapLine, WorkView,
 };
 pub use reader::{read_run, ReadError, RunJournal};
 pub use schema::validate as validate_event;

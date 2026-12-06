@@ -179,6 +179,26 @@ pub fn work_view(state_dir: &std::path::Path, work_item: &str) -> Result<WorkVie
     })
 }
 
+/// The recap text for a work item: the blocked cause first when the item is
+/// blocked, then the latest recap lines. This is the text a job writes to the
+/// work item and the pull request.
+#[must_use]
+pub fn recap_text(view: &WorkView) -> String {
+    let mut lines = Vec::new();
+    if view.state == Some(WorkItemState::Blocked) {
+        if let Some(cause) = view.cause {
+            lines.push(format!("blocked: {cause:?}").to_lowercase());
+        }
+    }
+    for line in &view.recap {
+        lines.push(line.text.clone());
+    }
+    if lines.is_empty() {
+        lines.push("no recap recorded".to_string());
+    }
+    lines.join("\n")
+}
+
 /// One run's events folded to the recorder's levels. A broken chain is an
 /// error, never a partial list.
 ///

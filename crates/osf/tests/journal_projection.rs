@@ -114,6 +114,7 @@ fn a_broken_chain_is_reported_and_the_command_fails() {
 }
 
 #[test]
+HEAD
 fn a_real_blocked_run_is_blocked_without_a_state_change() {
     let dir = temp_dir("osf-cli-real-blocked");
     journal::start_run(&dir, "run-real", ITEM, &Actor::system("test"), None, None)
@@ -198,5 +199,26 @@ fn a_held_run_without_a_complete_is_attention() {
         value.get("summary").and_then(serde_json::Value::as_str),
         Some("needs the API and a key"),
         "{value}"
+}
+
+fn work_recap_puts_the_blocked_cause_first_and_writes_the_file() {
+    let dir = temp_dir("osf-cli-recap");
+    blocked_run(&dir);
+    let output = run(&dir, &["work", "recap", ITEM]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.starts_with("blocked: human\nneeds a person"), "{text}");
+    let path = dir.join("recap.md");
+    let written = run(
+        &dir,
+        &["work", "recap", ITEM, "--out", &path.to_string_lossy()],
+    );
+    assert!(written.status.success(), "{written:?}");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("recap reads"),
+        format!("{text}")
+    );
+}
+ 553ac5e (Add the work recap command)
     );
 }
