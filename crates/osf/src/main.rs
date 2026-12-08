@@ -3503,6 +3503,15 @@ enum RunOutcomeArg {
     Failed,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum BlockedCauseArg {
+    Dependency,
+    Human,
+    Clarification,
+    Ambiguous,
+    Capacity,
+}
+
 #[derive(Subcommand)]
 enum RunAction {
     /// Start a run and append its run-started event.
@@ -3517,6 +3526,21 @@ enum RunAction {
 enum WorkAction {
     /// Show a work item's state, jobs and recap.
     Show(WorkShowArgs),
+    /// Print or write the recap text a job reports.
+    Recap(WorkRecapArgs),
+}
+
+#[derive(Args)]
+struct WorkRecapArgs {
+    /// The provider-qualified work item.
+    /// For example, github:open-software-factory/software-factory#1.
+    work_item: String,
+    /// Write the recap to this file instead of standard output.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Put this blocked cause on the first line.
+    #[arg(long)]
+    cause: Option<String>,
 }
 
 #[derive(Args)]
@@ -3582,6 +3606,9 @@ struct RunCompleteArgs {
     /// A short summary of the run.
     #[arg(long)]
     summary: String,
+    /// Why the run is blocked; recorded in the journal before the completion.
+    #[arg(long, value_enum)]
+    cause: Option<BlockedCauseArg>,
     /// How to print the result: human or json.
     #[arg(long, value_enum)]
     format: Option<RunFormat>,
@@ -3640,6 +3667,37 @@ fn run_show_cmd(args: &RunShowArgs) -> ExitCode {
 fn work_cmd(action: &WorkAction) -> ExitCode {
     match action {
         WorkAction::Show(args) => work_show_cmd(args),
+        WorkAction::Recap(args) => work_recap_cmd(args),
+    }
+}
+
+fn work_recap_cmd(args: &WorkRecapArgs) -> ExitCode {
+    let state = match journal::state_dir() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("osf work recap: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let view = match journal::work_view(&state, &args.work_item) {
+        Ok(view) => view,
+        Err(error) => {
+            eprintln!("osf work recap: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let text = journal::recap_text_with_cause(&view, args.cause.as_deref());
+    if let Some(path) = &args.out {
+        match std::fs::write(path, format!("{text}\n")) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("osf work recap: cannot write {}: {error}", path.display());
+                ExitCode::from(2)
+            }
+        }
+    } else {
+        println!("{text}");
+        ExitCode::SUCCESS
     }
 }
 
@@ -3663,7 +3721,7 @@ fn work_show_cmd(args: &WorkShowArgs) -> ExitCode {
         Some(state) => println!("state: {}", journal::state_name(state)),
         None => println!("state: unknown"),
     }
-    if let Some(cause) = view.cause {
+    if let Some(ref cause) = view.cause {
         println!("cause: {cause}");
     }
     println!("jobs:");
@@ -3687,9 +3745,7 @@ fn work_show_cmd(args: &WorkShowArgs) -> ExitCode {
         }
     }
     println!("recap:");
-    for line in &view.recap {
-        println!("  {} [{}]", line.text, short_hash(&line.event_hash));
-    }
+    println!("{}", journal::recap_text(&view));
     ExitCode::SUCCESS
 }
 
@@ -3825,6 +3881,13 @@ fn run_complete_cmd(args: &RunCompleteArgs) -> ExitCode {
         RunOutcomeArg::Blocked => journal::RunOutcome::Blocked,
         RunOutcomeArg::Failed => journal::RunOutcome::Failed,
     };
+    let cause = args.cause.map(|cause| match cause {
+        BlockedCauseArg::Dependency => journal::BlockedCause::Dependency,
+        BlockedCauseArg::Human => journal::BlockedCause::Human,
+        BlockedCauseArg::Clarification => journal::BlockedCause::Clarification,
+        BlockedCauseArg::Ambiguous => journal::BlockedCause::Ambiguous,
+        BlockedCauseArg::Capacity => journal::BlockedCause::Capacity,
+    });
     let state = match journal::state_dir() {
         Ok(state) => state,
         Err(error) => {
@@ -3832,13 +3895,14 @@ fn run_complete_cmd(args: &RunCompleteArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let event = match journal::complete_run(&state, &args.run, outcome, &args.summary) {
-        Ok(event) => event,
-        Err(error) => {
-            eprintln!("osf run complete: {error}");
-            return ExitCode::from(1);
-        }
-    };
+    let event =
+        match journal::complete_run_with_cause(&state, &args.run, outcome, &args.summary, cause) {
+            Ok(event) => event,
+            Err(error) => {
+                eprintln!("osf run complete: {error}");
+                return ExitCode::from(1);
+            }
+        };
     match args.format.unwrap_or(RunFormat::Human) {
         RunFormat::Json => {
             println!(

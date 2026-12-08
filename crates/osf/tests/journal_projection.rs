@@ -114,6 +114,42 @@ fn a_broken_chain_is_reported_and_the_command_fails() {
 }
 
 #[test]
+fn run_complete_records_the_cause_for_the_recap() {
+    let dir = temp_dir("osf-cli-real-cause");
+    journal::start_run(&dir, "run-cause", ITEM, &Actor::system("test"), None, None)
+        .expect("run starts");
+    let completed = run(
+        &dir,
+        &[
+            "run",
+            "complete",
+            "--run",
+            "run-cause",
+            "--outcome",
+            "blocked",
+            "--cause",
+            "dependency",
+            "--summary",
+            "waiting on the API",
+        ],
+    );
+    assert!(completed.status.success(), "{completed:?}");
+    let show = run(&dir, &["work", "show", ITEM]);
+    assert!(show.status.success(), "{show:?}");
+    let show = String::from_utf8_lossy(&show.stdout);
+    assert!(show.contains("cause: dependency"), "{show}");
+    assert!(show.contains("blocked: dependency"), "{show}");
+    let block = show.split("recap:\n").nth(1).expect("recap block");
+    let recap = run(&dir, &["work", "recap", ITEM]);
+    assert!(recap.status.success(), "{recap:?}");
+    assert_eq!(
+        block.trim_end(),
+        String::from_utf8_lossy(&recap.stdout).trim_end(),
+        "{show}"
+    );
+}
+
+#[test]
 fn a_real_blocked_run_is_blocked_without_a_state_change() {
     let dir = temp_dir("osf-cli-real-blocked");
     journal::start_run(&dir, "run-real", ITEM, &Actor::system("test"), None, None)
@@ -198,5 +234,66 @@ fn a_held_run_without_a_complete_is_attention() {
         value.get("summary").and_then(serde_json::Value::as_str),
         Some("needs the API and a key"),
         "{value}"
+    );
+}
+
+#[test]
+fn work_recap_puts_the_blocked_cause_first_and_writes_the_file() {
+    let dir = temp_dir("osf-cli-recap");
+    blocked_run(&dir);
+    let output = run(&dir, &["work", "recap", ITEM]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.starts_with("blocked: human\n  needs a person ["),
+        "{text}"
+    );
+    let path = dir.join("recap.md");
+    let written = run(
+        &dir,
+        &["work", "recap", ITEM, "--out", &path.to_string_lossy()],
+    );
+    assert!(written.status.success(), "{written:?}");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("recap reads"),
+        format!("{text}")
+    );
+}
+
+#[test]
+fn work_recap_matches_the_work_show_recap_block() {
+    let dir = temp_dir("osf-cli-recap-match");
+    blocked_run(&dir);
+    let show = run(&dir, &["work", "show", ITEM]);
+    assert!(show.status.success(), "{show:?}");
+    let show = String::from_utf8_lossy(&show.stdout);
+    let block = show.split("recap:\n").nth(1).expect("recap block");
+    let recap = run(&dir, &["work", "recap", ITEM]);
+    assert!(recap.status.success(), "{recap:?}");
+    assert_eq!(
+        block.trim_end(),
+        String::from_utf8_lossy(&recap.stdout).trim_end(),
+        "{show}"
+    );
+}
+
+#[test]
+fn work_recap_uses_an_explicit_cause() {
+    let dir = temp_dir("osf-cli-recap-cause");
+    journal::start_run(&dir, "run-1", ITEM, &Actor::system("test"), None, None)
+        .expect("run starts");
+    journal::complete_run(
+        &dir,
+        "run-1",
+        RunOutcome::Blocked,
+        "cannot reach the tracker",
+    )
+    .expect("run completes");
+    let output = run(&dir, &["work", "recap", ITEM, "--cause", "capacity"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.starts_with("blocked: capacity\n  cannot reach the tracker ["),
+        "{text}"
     );
 }
