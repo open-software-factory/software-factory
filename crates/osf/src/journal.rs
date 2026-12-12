@@ -5,6 +5,7 @@
 mod event;
 mod hash;
 mod index;
+mod projection;
 mod reader;
 mod schema;
 
@@ -17,7 +18,11 @@ pub use event::{
 use hash::genesis_hash;
 pub(crate) use hash::sha256_hex;
 pub use hash::{event_hash, HashInput};
-pub use index::{record_run, runs_for_work_item};
+pub use index::{all_work_items, record_run, runs_for_work_item};
+pub use projection::{
+    attention, recap_text, recap_text_with_cause, run_events, run_lines, state_name, work_view,
+    AttentionItem, JobView, RecapLine, WorkView,
+};
 pub use reader::{read_run, ReadError, RunJournal};
 pub use schema::validate as validate_event;
 
@@ -367,7 +372,34 @@ pub fn complete_run(
     outcome: RunOutcome,
     summary: &str,
 ) -> Result<Event, String> {
+    complete_run_with_cause(state_dir, run, outcome, summary, None)
+}
+
+/// Complete a run, recording a blocked cause before the run-complete event
+/// when one is supplied. The cause then comes from the journal, not from a
+/// separate recap flag.
+///
+/// # Errors
+/// Returns an error when the journal cannot be opened or appended.
+pub fn complete_run_with_cause(
+    state_dir: &Path,
+    run: &str,
+    outcome: RunOutcome,
+    summary: &str,
+    cause: Option<BlockedCause>,
+) -> Result<Event, String> {
     let mut journal = Journal::open_append(state_dir, run)?;
+    if let Some(cause) = cause {
+        journal.append(
+            &Actor::system("osf"),
+            now_ms(),
+            Payload::StateChange(StateChange {
+                from: None,
+                to: WorkItemState::Blocked,
+                cause: Some(cause),
+            }),
+        )?;
+    }
     let head = journal.head_hash().to_string();
     journal.append(
         &Actor::system("osf"),

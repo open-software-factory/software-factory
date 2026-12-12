@@ -199,6 +199,9 @@ pub const MODEL_FAMILIES: &[(&str, &str)] = &[
     ("google", "google"),
     ("gemini", "google"),
     ("qwen", "qwen"),
+    ("z-ai/", "z-ai"),
+    ("opencode/glm", "z-ai"),
+    ("glm", "z-ai"),
     ("meta-llama/", "meta"),
     ("llama", "meta"),
     ("mistralai/", "mistral"),
@@ -383,7 +386,8 @@ pub const AGENTS: &[Agent] = &[
             schema_as: SchemaArg::Path,
             answer_pointer: "",
             model_flag: Some("--model"),
-            credential_env: &["OPENROUTER_API_KEY"],
+            // opencode uses its own provider key, not the OpenRouter one.
+            credential_env: &["OPENCODE_API_KEY"],
             login_paths: &[".local/share/opencode/auth.json"],
         }),
     },
@@ -819,6 +823,11 @@ mod tests {
             opencode.family_for(Some("claude-sonnet-5")),
             Ok("anthropic")
         );
+        assert_eq!(
+            opencode.family_for(Some("opencode/glm-5.3-flash-free")),
+            Ok("z-ai")
+        );
+        assert_eq!(opencode.family_for(Some("z-ai/glm-5.3")), Ok("z-ai"));
         assert_eq!(opencode.family_for(Some("gpt-5")), Ok("openai"));
         assert_eq!(opencode.family_for(Some("openai/gpt-5")), Ok("openai"));
         assert_eq!(opencode.family_for(Some("deepseek-v4")), Ok("deepseek"));

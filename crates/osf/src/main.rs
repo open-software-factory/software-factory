@@ -1,8 +1,8 @@
 use osf::pr_status::GhClient;
 use osf::{
     agents, answer, assets, changeset_risk, changeset_tests, check, checkpoint, config, exclude,
-    git, githooks, hook, journal, lints, pr_status, pr_tree, reducer, review, review_run,
-    reviewers, scan, section, verify,
+    forge, git, githooks, github, hook, journal, lints, pr_status, pr_tree, reducer, review,
+    review_run, reviewers, scan, section, verify,
 };
 
 use clap::parser::ValueSource;
@@ -143,11 +143,60 @@ enum Command {
     },
     /// Report whether this repository and machine are set up correctly. Read-only.
     Doctor(DoctorArgs),
+    /// Work with a code host through the forge interface.
+    Forge {
+        #[command(subcommand)]
+        action: ForgeAction,
+    },
     /// Read a Ready work item, or write its state and recap.
     WorkTracker {
         #[command(subcommand)]
         action: WorkTrackerAction,
     },
+    /// Show one work item's state, jobs and recap from the journal.
+    Work {
+        #[command(subcommand)]
+        action: WorkAction,
+    },
+    /// Show every work item or run waiting on a person.
+    Attention(AttentionArgs),
+}
+
+#[derive(Subcommand)]
+enum ForgeAction {
+    /// Work with a pull request.
+    Pr {
+        #[command(subcommand)]
+        action: ForgePrAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ForgePrAction {
+    /// Open a pull request for a branch that is already pushed.
+    Open(ForgePrOpenArgs),
+}
+
+#[derive(Args)]
+struct ForgePrOpenArgs {
+    /// The repository as owner/name. Defaults to the origin remote.
+    #[arg(long)]
+    repo: Option<String>,
+    /// The branch holding the change.
+    #[arg(long)]
+    head: String,
+    /// The branch to merge into.
+    #[arg(long, default_value = "main")]
+    base: String,
+    /// The pull request title.
+    #[arg(long)]
+    title: String,
+    /// A file holding the body.
+    #[arg(long)]
+    body: PathBuf,
+    /// The work item this pull request advances. Added to the body.
+    #[arg(long)]
+    work_item: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -589,9 +638,6 @@ struct ReviewReduceArgs {
     /// `owner/repo#N`. A failed post makes the run could-not-run.
     #[arg(long = "post-to")]
     post_to: Option<String>,
-    /// Never fail on the review's own verdict.
-    #[arg(long = "warn-only")]
-    warn_only: bool,
     /// A family that built this change, repeatable. Overrides detection.
     #[arg(long = "builder-family")]
     builder_family: Vec<String>,
@@ -628,12 +674,6 @@ struct ReviewRunArgs {
     /// never see a clean exit code with no review evidence behind it.
     #[arg(long = "post-to")]
     post_to: Option<String>,
-    /// Never fail on the review's own verdict: still prints the verdict and
-    /// writes SARIF, but always exits 0. For a checkpoint that only warns,
-    /// such as pre-push, where the exit code cannot be trusted to gate
-    /// anything.
-    #[arg(long = "warn-only")]
-    warn_only: bool,
     /// A family that built this change, repeatable. Overrides detection
     /// from the reviewed range's own `Code-Generator:` trailers entirely; a
     /// roster entry from a named family is left out of every lens the same
@@ -988,7 +1028,75 @@ fn main() -> ExitCode {
             action: AgentsAction::List(args),
         } => agents_list_cmd(args),
         Command::Doctor(args) => doctor_cmd(args, cli.config.as_deref()),
+        Command::Forge { action } => forge_cmd(action),
         Command::WorkTracker { action } => work_tracker_cmd(action),
+        Command::Work { action } => work_cmd(action),
+        Command::Attention(args) => attention_cmd(args),
+    }
+}
+
+fn forge_cmd(action: &ForgeAction) -> ExitCode {
+    match action {
+        ForgeAction::Pr {
+            action: ForgePrAction::Open(args),
+        } => forge_pr_open_cmd(args),
+    }
+}
+
+/// The body with the work item line, when one is given.
+fn with_work_item(body: &str, work_item: Option<&str>) -> String {
+    match work_item {
+        Some(id) => format!("Work item: {id}\n\n{body}"),
+        None => body.to_string(),
+    }
+}
+
+fn forge_pr_open_cmd(args: &ForgePrOpenArgs) -> ExitCode {
+    let token = std::env::var("GH_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("GITHUB_TOKEN").ok())
+        .filter(|token| !token.trim().is_empty());
+    if token.is_none() {
+        eprintln!("osf forge pr open: set the builder app token in GH_TOKEN or GITHUB_TOKEN");
+        return ExitCode::from(2);
+    }
+    let repo = match &args.repo {
+        Some(repo) => repo.clone(),
+        None => match osf::git::remote(Path::new(".")) {
+            Ok(origin) => format!("{}/{}", origin.owner, origin.name),
+            Err(error) => {
+                eprintln!("osf forge pr open: cannot read the origin remote: {error}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    let body = match std::fs::read_to_string(&args.body) {
+        Ok(body) => body,
+        Err(error) => {
+            eprintln!(
+                "osf forge pr open: cannot read {}: {error}",
+                args.body.display()
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let request = forge::NewPullRequest {
+        repo: repo.clone(),
+        head: args.head.clone(),
+        base: args.base.clone(),
+        title: args.title.clone(),
+        body: with_work_item(&body, args.work_item.as_deref()),
+    };
+    let github = github_adapter();
+    match forge::Forge::open_pull_request(&github, &request) {
+        Ok(id) => {
+            println!("opened {}#{}", id.repo, id.pr);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("osf forge pr open: {error}");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -2148,10 +2256,9 @@ fn verify_cmd(args: &VerifyArgs) -> ExitCode {
     ExitCode::from(checkpoint::exit_code(&summary, checkpoint))
 }
 
-/// `osf review run`'s own exit code, ignoring `--warn-only`: 0 pass, 1 fail,
-/// 2 could-not-run or misconfigured. Kept separate from [`review_run_cmd`]
-/// so `--warn-only` has one place to override the result, rather than a
-/// forced zero threaded through every early return below.
+/// `osf review run`'s own exit code: 0 pass, 1 fail, 2 could-not-run or
+/// misconfigured. A kept must-fix or should-fix finding, or a review that
+/// could not run, fails.
 fn review_run_exit_code(args: &ReviewRunArgs) -> u8 {
     let root = Path::new(".");
     let config_root = args
@@ -2238,7 +2345,13 @@ fn review_run_exit_code(args: &ReviewRunArgs) -> u8 {
         }
     };
     match review_run::run(&req, &state_dir) {
-        Ok(outcome) => finish_review(&outcome, args.sarif_out.as_deref(), args.post_to.as_deref()),
+        Ok(outcome) => finish_review(
+            &outcome,
+            args.sarif_out.as_deref(),
+            args.post_to.as_deref(),
+            true,
+            &config_root,
+        ),
         Err(e) => {
             eprintln!("osf review run: {e}");
             2
@@ -2288,6 +2401,8 @@ fn finish_review(
     outcome: &review_run::RunOutcome,
     sarif_out: Option<&Path>,
     post_to: Option<&str>,
+    count_rounds: bool,
+    config_root: &Path,
 ) -> u8 {
     for line in &outcome.lines {
         println!("{line}");
@@ -2308,15 +2423,62 @@ fn finish_review(
     if outcome.journal_error.is_some() || !posted {
         return 2;
     }
-    match outcome.verdict {
-        reducer::Verdict::Pass => 0,
-        reducer::Verdict::Fail => 1,
-        reducer::Verdict::CouldNotRun => 2,
+    let blocking = outcome.findings.iter().any(|kept| {
+        matches!(
+            kept.finding.action,
+            osf::answer::Action::MustFix | osf::answer::Action::ShouldFix
+        )
+    });
+    // A kept must-fix or should-fix finding fails both the push and the
+    // pull-request check. Open questions are for a person to decide. The
+    // reducer's verdict still decides the class of round: a could-not-run
+    // review spends the could-not-run budget, never the finding budget, even
+    // when another lens kept a finding.
+    let base = review_base(outcome.verdict, blocking);
+    if !count_rounds {
+        return base;
+    }
+    let kind = round_kind(outcome.verdict, blocking);
+    let config = match config::review_config(config_root) {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("osf review run: {e}");
+            return 2;
+        }
+    };
+    match review_run::round_allows_push(
+        Path::new("."),
+        kind,
+        config.in_sandbox_rounds,
+        config.could_not_run_rounds,
+    ) {
+        Ok(true) => 0,
+        Ok(false) => base,
+        Err(e) => {
+            eprintln!("osf review run: {e}");
+            2
+        }
     }
 }
 
-/// `osf review reduce`'s own exit code, ignoring `--warn-only`; the same
-/// codes as [`review_run_exit_code`].
+/// The exit code a review's verdict and kept findings give before any
+/// round budget applies.
+fn review_base(verdict: reducer::Verdict, blocking: bool) -> u8 {
+    round_kind(verdict, blocking).exit_code()
+}
+
+/// The round a review result spends. A could-not-run verdict spends the
+/// could-not-run budget even when another lens kept a finding.
+fn round_kind(verdict: reducer::Verdict, blocking: bool) -> review_run::RoundKind {
+    match verdict {
+        reducer::Verdict::Pass if !blocking => review_run::RoundKind::Pass,
+        reducer::Verdict::Pass | reducer::Verdict::Fail => review_run::RoundKind::Findings,
+        reducer::Verdict::CouldNotRun => review_run::RoundKind::CouldNotRun,
+    }
+}
+
+/// `osf review reduce`'s own exit code; the same codes as
+/// [`review_run_exit_code`].
 fn review_reduce_exit_code(args: &ReviewReduceArgs) -> u8 {
     let root = Path::new(".");
     let config_root = args
@@ -2373,7 +2535,13 @@ fn review_reduce_exit_code(args: &ReviewReduceArgs) -> u8 {
         binding: Some(&binding),
     };
     match review_run::reduce_saved(&req, &runs, &state_dir) {
-        Ok(outcome) => finish_review(&outcome, args.sarif_out.as_deref(), args.post_to.as_deref()),
+        Ok(outcome) => finish_review(
+            &outcome,
+            args.sarif_out.as_deref(),
+            args.post_to.as_deref(),
+            false,
+            &config_root,
+        ),
         Err(e) => {
             eprintln!("osf review reduce: {e}");
             2
@@ -2425,13 +2593,11 @@ fn review_work_item_cmd(args: &ReviewWorkItemArgs) -> ExitCode {
 }
 
 fn review_reduce_cmd(args: &ReviewReduceArgs) -> ExitCode {
-    let code = review_reduce_exit_code(args);
-    ExitCode::from(if args.warn_only { 0 } else { code })
+    ExitCode::from(review_reduce_exit_code(args))
 }
 
 fn review_run_cmd(args: &ReviewRunArgs) -> ExitCode {
-    let code = review_run_exit_code(args);
-    ExitCode::from(if args.warn_only { 0 } else { code })
+    ExitCode::from(review_run_exit_code(args))
 }
 
 /// Splits `--post-to`'s `owner/repo#N` into the repository and the pull
@@ -2538,9 +2704,9 @@ fn review_run_summary(outcome: &review_run::RunOutcome) -> String {
 }
 
 /// `--post-to`'s whole job: build the findings and the summary from
-/// `outcome`, then post through the same [`post_plan`] `osf review post`
-/// uses. Returns whether the post landed: a caller that cannot post has no
-/// review evidence on the pull request, whatever the run's own verdict was.
+/// `outcome`, then post through the forge. Returns whether the post landed:
+/// a caller that cannot post has no review evidence on the pull request,
+/// whatever the run's own verdict was.
 fn post_run_outcome(outcome: &review_run::RunOutcome, post_to: &str) -> bool {
     let (repo, pr) = match parse_post_to(post_to) {
         Ok(parsed) => parsed,
@@ -2566,48 +2732,51 @@ fn post_run_outcome(outcome: &review_run::RunOutcome, post_to: &str) -> bool {
             return false;
         }
     };
-    let head_sha = match review::fetch_head_sha(&repo, pr) {
+    let github = github_adapter();
+    let pull_request = forge::PullRequestId {
+        repo: repo.clone(),
+        pr: pr.to_string(),
+    };
+    let head_sha = match forge_head(&github, &pull_request) {
         Ok(sha) => sha,
         Err(e) => {
             eprintln!("osf review run --post-to: {e}");
             return false;
         }
     };
-    match post_plan(&repo, pr, &plan, &head_sha) {
-        review::Outcome::Reviewed {
+    match post_plan(&github, &pull_request, &plan, &head_sha) {
+        Ok(forge::PostedReview {
             verdict,
-            n_inline,
+            advisory: false,
+            inline,
             id,
             state,
             url,
-        } => {
+        }) => {
             println!("posted review {id}: {state}, {url}");
             println!(
-                "osf review run --post-to: {} with {n_inline} inline comment(s) on {repo}#{pr}",
+                "osf review run --post-to: {} with {inline} inline comment(s) on {repo}#{pr}",
                 verdict.as_event()
             );
             true
         }
-        review::Outcome::FallbackComment {
+        Ok(forge::PostedReview {
             verdict,
-            n_inline,
+            advisory: true,
+            inline,
             id,
             state,
             url,
-        } => {
+        }) => {
             println!("posted comment {id}: {state}, {url}");
             println!(
-                "osf review run --post-to: COMMENT (advisory {}) with {n_inline} inline \
+                "osf review run --post-to: COMMENT (advisory {}) with {inline} inline \
                  comment(s) on {repo}#{pr}",
                 verdict.as_event()
             );
             true
         }
-        review::Outcome::Rejected(e) => {
-            eprintln!("osf review run --post-to: {e}");
-            false
-        }
-        review::Outcome::PostFailed(e) => {
+        Err(e) => {
             eprintln!("osf review run --post-to: {e}");
             false
         }
@@ -2678,6 +2847,11 @@ fn read_to_string_or_exit(path: &Path) -> Result<String, ExitCode> {
     })
 }
 
+/// The only place that builds the GitHub adapter.
+fn github_adapter() -> github::GitHub<github::RealGh> {
+    github::GitHub::real()
+}
+
 fn pr_status_render_cmd(args: &StatusRenderArgs) -> ExitCode {
     let tier_text = match read_to_string_or_exit(&args.tier_json) {
         Ok(t) => t,
@@ -2693,7 +2867,7 @@ fn pr_status_render_cmd(args: &StatusRenderArgs) -> ExitCode {
             eprintln!("osf pr status render: needs --repo and --pr, or --review-json");
             return ExitCode::from(2);
         };
-        match pr_status::RealGh.view_review(repo, pr) {
+        match github_adapter().client().view_review(repo, pr) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("osf: {e}");
@@ -2754,29 +2928,50 @@ fn resolve_block_on(flag: Option<&str>) -> Vec<String> {
     review::parse_block_on("must-fix,should-fix")
 }
 
-/// Posts `plan` to `repo`#`pr`, retrying once as an advisory comment when
-/// GitHub refuses the formal review. Thin: the decision at each step lives
-/// in [`review::after_first_attempt`] and [`review::after_fallback_attempt`].
-fn post_plan(repo: &str, pr: u64, plan: &review::Plan, head_sha: &str) -> review::Outcome {
-    let payload = review::payload(
-        head_sha,
-        &plan.body,
-        plan.verdict.as_event(),
-        &plan.comments,
-    );
-    let attempt = review::post_via_gh(repo, pr, &payload);
-    match review::after_first_attempt(attempt, plan, head_sha) {
-        review::NextStep::Done(outcome) => outcome,
-        review::NextStep::RetryAsComment(advisory_payload) => {
-            eprintln!(
-                "osf review post: GitHub refuses {} from the pull request's own author; posting \
-                 as COMMENT with the verdict marked advisory. reviewDecision stays empty until \
-                 the reviewer has its own identity.",
-                plan.verdict.as_event()
-            );
-            let second_attempt = review::post_via_gh(repo, pr, &advisory_payload);
-            review::after_fallback_attempt(second_attempt, plan)
-        }
+/// The forge verdict matching a review plan's verdict.
+fn to_forge_verdict(verdict: review::Verdict) -> forge::Verdict {
+    match verdict {
+        review::Verdict::Approve => forge::Verdict::Approve,
+        review::Verdict::RequestChanges => forge::Verdict::RequestChanges,
+        review::Verdict::Comment => forge::Verdict::Comment,
+    }
+}
+
+/// The forge inline comment matching a review plan's comment.
+fn to_forge_comment(comment: &review::Comment) -> forge::ReviewComment {
+    forge::ReviewComment {
+        path: comment.path.clone(),
+        line: comment.line,
+        body: comment.body.clone(),
+    }
+}
+
+/// Posts `plan` through `forge`; the adapter prints the self-review warning.
+fn post_plan(
+    forge: &dyn forge::Forge,
+    pull_request: &forge::PullRequestId,
+    plan: &review::Plan,
+    head_sha: &str,
+) -> Result<forge::PostedReview, forge::ForgeError> {
+    let request = forge::NewReview {
+        pull_request: pull_request.clone(),
+        head_sha: head_sha.to_string(),
+        verdict: to_forge_verdict(plan.verdict),
+        body: plan.body.clone(),
+        comments: plan.comments.iter().map(to_forge_comment).collect(),
+    };
+    forge.post_review(&request)
+}
+
+/// The head commit from the forge, or a reason it could not be read.
+fn forge_head(
+    forge: &dyn forge::Forge,
+    pull_request: &forge::PullRequestId,
+) -> Result<String, String> {
+    match forge.head_commit(pull_request) {
+        forge::ReadOutcome::Found(sha) => Ok(sha),
+        forge::ReadOutcome::Empty => Err("the forge reports no head commit".to_string()),
+        forge::ReadOutcome::Unknown(reason) => Err(reason),
     }
 }
 
@@ -2864,26 +3059,32 @@ fn pr_status_apply_cmd(args: &StatusApplyArgs) -> ExitCode {
         eprintln!("osf pr status apply: needs --repo and --pr, or --body-file and --out");
         return ExitCode::from(2);
     };
-    let client = pr_status::RealGh;
-    let body = match client.view_body(repo, pr) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("osf: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let new_body = match pr_status::apply(&body, &block_text) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("osf: {e}");
-            return ExitCode::from(2);
-        }
-    };
     if args.dry_run {
+        let github = github_adapter();
+        let body = match github.client().view_body(repo, pr) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("osf: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let new_body = match pr_status::apply(&body, &block_text) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("osf: {e}");
+                return ExitCode::from(2);
+            }
+        };
         print!("{new_body}");
         return ExitCode::SUCCESS;
     }
-    match client.edit_body(repo, pr, &new_body) {
+    let pull_request = forge::PullRequestId {
+        repo: repo.clone(),
+        pr: pr.clone(),
+    };
+    let github = github_adapter();
+    let forge: &dyn forge::Forge = &github;
+    match forge.write_status_block(&pull_request, &block_text) {
         Ok(()) => {
             println!("osf pr status apply: applied to {repo}#{pr}");
             ExitCode::SUCCESS
@@ -2930,26 +3131,37 @@ fn pr_status_refresh_base(base: Option<&String>, base_ref: &str) -> Result<Strin
     Ok(format!("origin/{base_ref}"))
 }
 
-/// The gate spec for `render`: from `checks_json` when given, else from
-/// `gh pr checks`, with the check running this refresh left out.
+/// The gate spec for `render` from a forge check-status read.
+fn gates_from_forge_checks(status: &forge::CheckStatus) -> String {
+    let checks: Vec<(String, String, String)> = status
+        .checks
+        .iter()
+        .map(|c| (c.name.clone(), c.state.clone(), c.bucket.clone()))
+        .collect();
+    pr_status::gates_from_checks(&checks, STATUS_CHECK_NAME)
+}
+
+/// The gate spec for `render` from `checks_json` or the forge's check-status read.
 fn pr_status_refresh_gates(
-    client: &dyn pr_status::GhClient,
-    repo: &str,
-    pr: &str,
+    forge: &dyn forge::Forge,
+    pull_request: &forge::PullRequestId,
     checks_json: Option<&PathBuf>,
 ) -> Result<String, ExitCode> {
-    let checks_text = if let Some(path) = checks_json {
-        read_to_string_or_exit(path)?
-    } else {
-        client.view_checks(repo, pr).map_err(|e| {
+    if let Some(path) = checks_json {
+        let checks_text = read_to_string_or_exit(path)?;
+        return pr_status::gates_from_checks_json(&checks_text, STATUS_CHECK_NAME).map_err(|e| {
             eprintln!("osf: {e}");
             ExitCode::from(2)
-        })?
-    };
-    pr_status::gates_from_checks_json(&checks_text, STATUS_CHECK_NAME).map_err(|e| {
-        eprintln!("osf: {e}");
-        ExitCode::from(2)
-    })
+        });
+    }
+    match forge.read_check_status(pull_request) {
+        forge::ReadOutcome::Found(status) => Ok(gates_from_forge_checks(&status)),
+        forge::ReadOutcome::Empty => Ok(String::new()),
+        forge::ReadOutcome::Unknown(reason) => {
+            eprintln!("osf: {reason}");
+            Err(ExitCode::from(2))
+        }
+    }
 }
 
 /// The review JSON for `render`: from `review_json` when given, else from `gh pr view`.
@@ -2970,11 +3182,13 @@ fn pr_status_refresh_review(
 }
 
 fn pr_status_refresh_cmd(args: &StatusRefreshArgs) -> ExitCode {
-    pr_status_refresh_run(&pr_status::RealGh, args).unwrap_or_else(|code| code)
+    let github = github_adapter();
+    pr_status_refresh_run(github.client(), &github, args).unwrap_or_else(|code| code)
 }
 
 fn pr_status_refresh_run(
     client: &dyn pr_status::GhClient,
+    forge: &dyn forge::Forge,
     args: &StatusRefreshArgs,
 ) -> Result<ExitCode, ExitCode> {
     let to_exit = |e: pr_status::StatusError| {
@@ -2995,7 +3209,11 @@ fn pr_status_refresh_run(
         ExitCode::from(2)
     })?;
     let tier_text = report.to_json().to_string();
-    let gates = pr_status_refresh_gates(client, &args.repo, &args.pr, args.checks_json.as_ref())?;
+    let pull_request = forge::PullRequestId {
+        repo: args.repo.clone(),
+        pr: args.pr.clone(),
+    };
+    let gates = pr_status_refresh_gates(forge, &pull_request, args.checks_json.as_ref())?;
     let review_text =
         pr_status_refresh_review(client, &args.repo, &args.pr, args.review_json.as_ref())?;
     let tests_summary = changeset_tests::summarize(Path::new("."), &base, "HEAD").map_err(|e| {
@@ -3033,44 +3251,51 @@ fn pr_status_refresh_run(
         return Ok(ExitCode::SUCCESS);
     }
 
-    let new_body = pr_status::apply(&pr_info.body, &block).map_err(to_exit)?;
-    client
-        .edit_body(&args.repo, &args.pr, &new_body)
-        .map_err(to_exit)?;
+    forge
+        .write_status_block(&pull_request, &block)
+        .map_err(|e| {
+            eprintln!("osf: {e}");
+            ExitCode::from(2)
+        })?;
     println!("osf pr status refresh: updated");
     Ok(ExitCode::SUCCESS)
 }
 
-/// Reports one of [`review::Outcome`]'s four cases: a formal review
-/// landed, it landed as a fallback comment, or nothing landed and why.
-fn report_outcome(outcome: review::Outcome, args: &ReviewPostArgs, head_sha: &str) -> ExitCode {
+/// Reports a forge review post's result as output and an exit code.
+fn report_outcome(
+    outcome: Result<forge::PostedReview, forge::ForgeError>,
+    args: &ReviewPostArgs,
+    head_sha: &str,
+) -> ExitCode {
     match outcome {
-        review::Outcome::Reviewed {
+        Ok(forge::PostedReview {
             verdict,
-            n_inline,
+            advisory: false,
+            inline,
             id,
             state,
             url,
-        } => {
+        }) => {
             println!("posted review {id}: {state}, {url}");
             println!(
-                "osf review post: {} with {n_inline} inline comment(s) on {}#{} at {head_sha}",
+                "osf review post: {} with {inline} inline comment(s) on {}#{} at {head_sha}",
                 verdict.as_event(),
                 args.repo,
                 args.pr
             );
             ExitCode::SUCCESS
         }
-        review::Outcome::FallbackComment {
+        Ok(forge::PostedReview {
             verdict,
-            n_inline,
+            advisory: true,
+            inline,
             id,
             state,
             url,
-        } => {
+        }) => {
             println!("posted comment {id}: {state}, {url}");
             println!(
-                "osf review post: COMMENT (advisory {}) with {n_inline} inline comment(s) on \
+                "osf review post: COMMENT (advisory {}) with {inline} inline comment(s) on \
                  {}#{} at {head_sha}",
                 verdict.as_event(),
                 args.repo,
@@ -3078,11 +3303,11 @@ fn report_outcome(outcome: review::Outcome, args: &ReviewPostArgs, head_sha: &st
             );
             ExitCode::SUCCESS
         }
-        review::Outcome::Rejected(e) => {
+        Err(forge::ForgeError::Rejected(e)) => {
             eprintln!("osf: {e}");
             ExitCode::from(2)
         }
-        review::Outcome::PostFailed(e) => {
+        Err(forge::ForgeError::Failed(e)) => {
             eprintln!("osf: {e}");
             ExitCode::from(1)
         }
@@ -3117,7 +3342,12 @@ fn review_post_cmd(args: &ReviewPostArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let head_sha = match review::fetch_head_sha(&args.repo, args.pr) {
+    let github = github_adapter();
+    let pull_request = forge::PullRequestId {
+        repo: args.repo.clone(),
+        pr: args.pr.to_string(),
+    };
+    let head_sha = match forge_head(&github, &pull_request) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("osf: {e}");
@@ -3128,7 +3358,7 @@ fn review_post_cmd(args: &ReviewPostArgs) -> ExitCode {
     if args.dry_run {
         return print_dry_run(args, &plan, &head_sha);
     }
-    let outcome = post_plan(&args.repo, args.pr, &plan, &head_sha);
+    let outcome = post_plan(&github, &pull_request, &plan, &head_sha);
     report_outcome(outcome, args, &head_sha)
 }
 
@@ -3273,12 +3503,67 @@ enum RunOutcomeArg {
     Failed,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum BlockedCauseArg {
+    Dependency,
+    Human,
+    Clarification,
+    Ambiguous,
+    Capacity,
+}
+
 #[derive(Subcommand)]
 enum RunAction {
     /// Start a run and append its run-started event.
     Start(RunStartArgs),
     /// Complete a run and append its run-complete event.
     Complete(RunCompleteArgs),
+    /// Show one run's events folded by the recorder, or raw with --raw.
+    Show(RunShowArgs),
+}
+
+#[derive(Subcommand)]
+enum WorkAction {
+    /// Show a work item's state, jobs and recap.
+    Show(WorkShowArgs),
+    /// Print or write the recap text a job reports.
+    Recap(WorkRecapArgs),
+}
+
+#[derive(Args)]
+struct WorkRecapArgs {
+    /// The provider-qualified work item.
+    /// For example, github:open-software-factory/software-factory#1.
+    work_item: String,
+    /// Write the recap to this file instead of standard output.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Put this blocked cause on the first line.
+    #[arg(long)]
+    cause: Option<String>,
+}
+
+#[derive(Args)]
+struct WorkShowArgs {
+    /// The provider-qualified work item.
+    /// For example, github:open-software-factory/software-factory#1.
+    work_item: String,
+}
+
+#[derive(Args)]
+struct RunShowArgs {
+    /// The run id.
+    run: String,
+    /// Print each raw journal event as JSON instead of the folded view.
+    #[arg(long)]
+    raw: bool,
+}
+
+#[derive(Args)]
+struct AttentionArgs {
+    /// Print one machine-readable line per item instead of the human view.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -3286,7 +3571,8 @@ struct RunStartArgs {
     /// The run id. Generated when omitted.
     #[arg(long)]
     run: Option<String>,
-    /// The provider-qualified work item, such as github:open-software-factory/software-factory#1.
+    /// The provider-qualified work item.
+    /// For example, github:open-software-factory/software-factory#1.
     #[arg(long)]
     work_item: String,
     /// The builder agent. Defaults to the configured builder.
@@ -3320,6 +3606,9 @@ struct RunCompleteArgs {
     /// A short summary of the run.
     #[arg(long)]
     summary: String,
+    /// Why the run is blocked; recorded in the journal before the completion.
+    #[arg(long, value_enum)]
+    cause: Option<BlockedCauseArg>,
     /// How to print the result: human or json.
     #[arg(long, value_enum)]
     format: Option<RunFormat>,
@@ -3329,7 +3618,184 @@ fn run_cmd(action: &RunAction) -> ExitCode {
     match action {
         RunAction::Start(args) => run_start_cmd(args),
         RunAction::Complete(args) => run_complete_cmd(args),
+        RunAction::Show(args) => run_show_cmd(args),
     }
+}
+
+fn run_show_cmd(args: &RunShowArgs) -> ExitCode {
+    let state = match journal::state_dir() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("osf run show: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    if args.raw {
+        return match journal::run_events(&state, &args.run) {
+            Ok(events) => {
+                for event in events {
+                    match serde_json::to_string(&event) {
+                        Ok(line) => println!("{line}"),
+                        Err(error) => {
+                            eprintln!("osf run show: {error}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("osf run show: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    match journal::run_lines(&state, &args.run) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("osf run show: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn work_cmd(action: &WorkAction) -> ExitCode {
+    match action {
+        WorkAction::Show(args) => work_show_cmd(args),
+        WorkAction::Recap(args) => work_recap_cmd(args),
+    }
+}
+
+fn work_recap_cmd(args: &WorkRecapArgs) -> ExitCode {
+    let state = match journal::state_dir() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("osf work recap: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let view = match journal::work_view(&state, &args.work_item) {
+        Ok(view) => view,
+        Err(error) => {
+            eprintln!("osf work recap: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let text = journal::recap_text_with_cause(&view, args.cause.as_deref());
+    if let Some(path) = &args.out {
+        match std::fs::write(path, format!("{text}\n")) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("osf work recap: cannot write {}: {error}", path.display());
+                ExitCode::from(2)
+            }
+        }
+    } else {
+        println!("{text}");
+        ExitCode::SUCCESS
+    }
+}
+
+fn work_show_cmd(args: &WorkShowArgs) -> ExitCode {
+    let state = match journal::state_dir() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("osf work show: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let view = match journal::work_view(&state, &args.work_item) {
+        Ok(view) => view,
+        Err(error) => {
+            eprintln!("osf work show: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    println!("work: {}", view.work_item);
+    match view.state {
+        Some(state) => println!("state: {}", journal::state_name(state)),
+        None => println!("state: unknown"),
+    }
+    if let Some(ref cause) = view.cause {
+        println!("cause: {cause}");
+    }
+    println!("jobs:");
+    for job in &view.jobs {
+        let state = job
+            .state
+            .map_or_else(|| "unknown".to_string(), journal::state_name);
+        let outcome = job.outcome.map_or_else(
+            || "running".to_string(),
+            |outcome| format!("{outcome:?}").to_lowercase(),
+        );
+        println!(
+            "  {} {} {} [{}]",
+            job.run,
+            state,
+            outcome,
+            short_hash(&job.event_hash)
+        );
+        if let Some(summary) = &job.summary {
+            println!("    {summary}");
+        }
+    }
+    println!("recap:");
+    println!("{}", journal::recap_text(&view));
+    ExitCode::SUCCESS
+}
+
+fn attention_cmd(args: &AttentionArgs) -> ExitCode {
+    let state = match journal::state_dir() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("osf attention: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .unwrap_or(0);
+    match journal::attention(&state) {
+        Ok(items) => {
+            for item in items {
+                if args.json {
+                    match serde_json::to_string(&item) {
+                        Ok(text) => println!("{text}"),
+                        Err(error) => {
+                            eprintln!("osf attention: {error}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                } else {
+                    let age = now.saturating_sub(item.timestamp_ms) / 1000;
+                    println!(
+                        "{} / {} ({}, {}s): {}",
+                        item.work_item.as_deref().unwrap_or("(no work item)"),
+                        item.run,
+                        item.cause,
+                        age,
+                        item.summary
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("osf attention: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn short_hash(hash: &str) -> &str {
+    hash.get(..8).unwrap_or(hash)
 }
 
 fn run_start_cmd(args: &RunStartArgs) -> ExitCode {
@@ -3415,6 +3881,13 @@ fn run_complete_cmd(args: &RunCompleteArgs) -> ExitCode {
         RunOutcomeArg::Blocked => journal::RunOutcome::Blocked,
         RunOutcomeArg::Failed => journal::RunOutcome::Failed,
     };
+    let cause = args.cause.map(|cause| match cause {
+        BlockedCauseArg::Dependency => journal::BlockedCause::Dependency,
+        BlockedCauseArg::Human => journal::BlockedCause::Human,
+        BlockedCauseArg::Clarification => journal::BlockedCause::Clarification,
+        BlockedCauseArg::Ambiguous => journal::BlockedCause::Ambiguous,
+        BlockedCauseArg::Capacity => journal::BlockedCause::Capacity,
+    });
     let state = match journal::state_dir() {
         Ok(state) => state,
         Err(error) => {
@@ -3422,13 +3895,14 @@ fn run_complete_cmd(args: &RunCompleteArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let event = match journal::complete_run(&state, &args.run, outcome, &args.summary) {
-        Ok(event) => event,
-        Err(error) => {
-            eprintln!("osf run complete: {error}");
-            return ExitCode::from(1);
-        }
-    };
+    let event =
+        match journal::complete_run_with_cause(&state, &args.run, outcome, &args.summary, cause) {
+            Ok(event) => event,
+            Err(error) => {
+                eprintln!("osf run complete: {error}");
+                return ExitCode::from(1);
+            }
+        };
     match args.format.unwrap_or(RunFormat::Human) {
         RunFormat::Json => {
             println!(
@@ -3450,6 +3924,84 @@ fn now_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A forge that records the verdict of each posted review.
+    struct RecordingForge {
+        posted: std::sync::Mutex<Vec<forge::Verdict>>,
+    }
+
+    impl forge::Forge for RecordingForge {
+        fn create_branch(&self, _: &forge::NewBranch) -> Result<forge::Branch, forge::ForgeError> {
+            Err(forge::ForgeError::Failed("unused".to_string()))
+        }
+        fn open_pull_request(
+            &self,
+            _: &forge::NewPullRequest,
+        ) -> Result<forge::PullRequestId, forge::ForgeError> {
+            Err(forge::ForgeError::Failed("unused".to_string()))
+        }
+        fn write_status_block(
+            &self,
+            _: &forge::PullRequestId,
+            _: &str,
+        ) -> Result<(), forge::ForgeError> {
+            Err(forge::ForgeError::Failed("unused".to_string()))
+        }
+        fn post_review(
+            &self,
+            request: &forge::NewReview,
+        ) -> Result<forge::PostedReview, forge::ForgeError> {
+            self.posted.lock().expect("lock").push(request.verdict);
+            Ok(forge::PostedReview {
+                verdict: request.verdict,
+                advisory: false,
+                inline: request.comments.len(),
+                id: "1".to_string(),
+                state: "COMMENTED".to_string(),
+                url: "https://example.invalid/r/1".to_string(),
+            })
+        }
+        fn read_check_status(
+            &self,
+            _: &forge::PullRequestId,
+        ) -> forge::ReadOutcome<forge::CheckStatus> {
+            forge::ReadOutcome::Unknown("unused".to_string())
+        }
+        fn head_commit(&self, _: &forge::PullRequestId) -> forge::ReadOutcome<String> {
+            forge::ReadOutcome::Found("cafe1234".to_string())
+        }
+        fn capabilities(&self, _: &forge::PullRequestId) -> forge::Capabilities {
+            forge::Capabilities {
+                verdicts: forge::VerdictCapability::Unknown("unused".to_string()),
+                check_status: forge::ReadCapability::Unknown("unused".to_string()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_could_not_run_outcome_posts_comment_through_the_forge() {
+        let plan = review::plan_review_for(
+            &[],
+            "Summary.\n",
+            &review::parse_block_on("must-fix,should-fix"),
+            Some(reducer::Verdict::CouldNotRun),
+        )
+        .expect("plans");
+        let forge = RecordingForge {
+            posted: std::sync::Mutex::new(Vec::new()),
+        };
+        let pull_request = forge::PullRequestId {
+            repo: "o/r".to_string(),
+            pr: "1".to_string(),
+        };
+        let posted = post_plan(&forge, &pull_request, &plan, "abc123").expect("posts");
+        assert_eq!(posted.verdict, forge::Verdict::Comment);
+        assert_eq!(
+            *forge.posted.lock().expect("lock"),
+            vec![forge::Verdict::Comment]
+        );
+        assert_eq!(forge::Verdict::Comment.as_event(), "COMMENT");
+    }
 
     const FIXTURE_PATH: &str = "crates/osf/tests/fixtures/bad.md";
     const REAL_PATH: &str = "docs/real.md";
@@ -3586,5 +4138,54 @@ mod tests {
             findings.iter().all(|f| !f.rule.starts_with("expectation-")),
             "{findings:?}"
         );
+    }
+
+    #[test]
+    fn a_work_item_is_added_to_the_pull_request_body() {
+        assert_eq!(
+            with_work_item(
+                "Body.\n",
+                Some("github:open-software-factory/software-factory#105")
+            ),
+            "Work item: github:open-software-factory/software-factory#105\n\nBody.\n"
+        );
+        assert_eq!(with_work_item("Body.\n", None), "Body.\n");
+    }
+
+    #[test]
+    fn a_could_not_run_verdict_spends_the_could_not_run_budget() {
+        use reducer::Verdict;
+        assert_eq!(review_base(Verdict::CouldNotRun, true), 2);
+        assert_eq!(
+            round_kind(Verdict::CouldNotRun, true),
+            review_run::RoundKind::CouldNotRun
+        );
+    }
+
+    #[test]
+    fn a_pass_with_a_blocking_finding_spends_the_findings_budget() {
+        use reducer::Verdict;
+        assert_eq!(review_base(Verdict::Pass, true), 1);
+        assert_eq!(
+            round_kind(Verdict::Pass, true),
+            review_run::RoundKind::Findings
+        );
+        assert_eq!(review_base(Verdict::Pass, false), 0);
+        assert_eq!(
+            round_kind(Verdict::Pass, false),
+            review_run::RoundKind::Pass
+        );
+    }
+
+    #[test]
+    fn a_reducer_fail_without_a_blocking_finding_spends_the_findings_budget() {
+        use reducer::Verdict;
+        for blocking in [false, true] {
+            assert_eq!(review_base(Verdict::Fail, blocking), 1);
+            assert_eq!(
+                round_kind(Verdict::Fail, blocking),
+                review_run::RoundKind::Findings
+            );
+        }
     }
 }
