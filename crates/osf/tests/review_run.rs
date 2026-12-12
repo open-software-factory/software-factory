@@ -141,6 +141,27 @@ fn review_repo(name: &str, osf_toml: &str) -> TempRepo {
     review_repo_with(name, osf_toml, &[])
 }
 
+/// The reviewed commit's message in the repositories these tests build. Its
+/// trailer names a family (mistral) that no fake reviewer here belongs to, so
+/// a known builder family leaves every fake reviewer in the run.
+const BUILT_BY_UNUSED_FAMILY: &str =
+    "a small change to review\n\nCode-Generator: Mistral Vibe devstral <noreply@example.com>\n";
+
+/// [`review_repo`], except the reviewed commit carries no
+/// `Code-Generator:` trailer at all.
+fn review_repo_without_trailer(name: &str, osf_toml: &str) -> TempRepo {
+    let repo = TempRepo::new(name);
+    write_lens_overrides(&repo);
+    repo.write("osf.toml", osf_toml);
+    repo.write("src/lib.rs", "fn one() {}\nfn broken() {}\n");
+    repo.write("README.md", "base\n");
+    repo.commit("base");
+    repo.track_origin_main();
+    repo.write("README.md", "base\nplus a change to review\n");
+    repo.commit("a small change to review");
+    repo
+}
+
 /// [`review_repo`], with `extra` files committed in the base commit too.
 fn review_repo_with(name: &str, osf_toml: &str, extra: &[(&str, &str)]) -> TempRepo {
     let repo = TempRepo::new(name);
@@ -154,7 +175,7 @@ fn review_repo_with(name: &str, osf_toml: &str, extra: &[(&str, &str)]) -> TempR
     repo.commit("base");
     repo.track_origin_main();
     repo.write("README.md", "base\nplus a change to review\n");
-    repo.commit("a small change to review");
+    repo.commit(BUILT_BY_UNUSED_FAMILY);
     repo
 }
 
@@ -170,7 +191,7 @@ fn review_repo_with_active_lenses(name: &str, osf_toml: &str, active: &[&str]) -
     repo.commit("base");
     repo.track_origin_main();
     repo.write("README.md", "base\nplus a change to review\n");
-    repo.commit("a small change to review");
+    repo.commit(BUILT_BY_UNUSED_FAMILY);
     repo
 }
 
@@ -187,7 +208,7 @@ fn review_repo_with_lens(name: &str, osf_toml: &str, lens: &str, lens_toml: &str
     repo.commit("base");
     repo.track_origin_main();
     repo.write("README.md", "base\nplus a change to review\n");
-    repo.commit("a small change to review");
+    repo.commit(BUILT_BY_UNUSED_FAMILY);
     repo
 }
 
@@ -214,7 +235,7 @@ fn review_repo_linked(
     repo.commit("base");
     repo.track_origin_main();
     repo.write("README.md", "base\nplus a change to review\n");
-    repo.commit("a small change to review");
+    repo.commit(BUILT_BY_UNUSED_FAMILY);
     repo
 }
 
@@ -343,6 +364,7 @@ fn write_fake_agent(bin: &Path, agent: &str, fake: &Fake) {
 struct Fakes {
     bin: TempDir,
     osf_toml: String,
+    inject_credentials: bool,
 }
 
 impl Fakes {
@@ -355,7 +377,16 @@ impl Fakes {
         Fakes {
             bin,
             osf_toml: agents_toml(prefix, &names),
+            inject_credentials: true,
         }
+    }
+
+    /// The same fakes, but with no credential and no login file, so the
+    /// credential preflight is what decides the run.
+    fn without_credentials(prefix: &str, reviewers: &[(&str, Fake)]) -> Fakes {
+        let mut fakes = Fakes::new(prefix, reviewers);
+        fakes.inject_credentials = false;
+        fakes
     }
 
     /// `osf.toml` text that also pins opencode to a qwen model, so its family is known.
@@ -411,6 +442,30 @@ impl Fakes {
         let mut all: Vec<(&str, &str)> =
             env.iter().copied().filter(|(k, _)| *k != "PATH").collect();
         all.push(("PATH", &path));
+        // The fake agents answer without a real provider. Give them a
+        // credential so the preflight lets them start; the preflight itself
+        // has its own tests.
+        if self.inject_credentials && std::env::var_os("OSF_TEST_NO_FAKE_CREDS").is_none() {
+            for var in [
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "OPENAI_API_KEY",
+                "OPENROUTER_API_KEY",
+                "CODEX_API_KEY",
+            ] {
+                if !all.iter().any(|(name, _)| *name == var) {
+                    all.push((var, "test-credential"));
+                }
+            }
+            for login in [".local/share/opencode/auth.json", ".codex/auth.json"] {
+                let file = home.join(login);
+                if !file.exists() {
+                    if let Some(parent) = file.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(&file, "{}");
+                }
+            }
+        }
         common::run_osf_with_env(dir, home, &all, args)
     }
 }
@@ -426,12 +481,9 @@ const SAVED_PULL_REQUEST: u64 = 7;
 
 /// The commit `rev` names in the repository at `dir`.
 fn commit_of(dir: &Path, rev: &str) -> String {
-    let mut command = std::process::Command::new("git");
-    command.current_dir(dir).args(["rev-parse", rev]);
-    osf::scrub_git_env(&mut command);
-    let out = command.output().expect("git runs");
-    assert!(out.status.success(), "git rev-parse {rev} failed");
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    common::scratch_git::ok(dir, &["rev-parse", rev])
+        .trim()
+        .to_string()
 }
 
 /// The flags that bind a saved run, and the reduce step, to one pull
@@ -471,16 +523,16 @@ fn write_answer_file(dir: &TempDir, name: &str, content: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Every `event_type` value found in a journal buffer file's own lines.
+/// Every `event_type` value found in a journal file's own lines.
 fn journal_event_types(home: &Path) -> Vec<String> {
-    let buffer_dir = home.join(".osf/state/buffer");
+    let runs_dir = home.join(".osf/state/runs");
     let mut types = Vec::new();
-    let Ok(entries) = std::fs::read_dir(&buffer_dir) else {
+    let Ok(entries) = std::fs::read_dir(&runs_dir) else {
         return types;
     };
     for entry in entries {
         let entry = entry.expect("dir entry reads");
-        let text = std::fs::read_to_string(entry.path()).expect("journal buffer reads");
+        let text = std::fs::read_to_string(entry.path()).expect("journal reads");
         for line in text.lines() {
             let value: serde_json::Value =
                 serde_json::from_str(line).expect("journal line is JSON");
@@ -492,15 +544,15 @@ fn journal_event_types(home: &Path) -> Vec<String> {
     types
 }
 
-/// The payload of the single `review-decision` event in the journal buffer
+/// The payload of the single `review-decision` event in the journal
 /// under `home`.
 fn journal_review_decision(home: &Path) -> serde_json::Value {
-    let buffer_dir = home.join(".osf/state/buffer");
-    let entries = std::fs::read_dir(&buffer_dir).expect("journal buffer dir reads");
+    let runs_dir = home.join(".osf/state/runs");
+    let entries = std::fs::read_dir(&runs_dir).expect("journal dir reads");
     let mut found = None;
     for entry in entries {
         let entry = entry.expect("dir entry reads");
-        let text = std::fs::read_to_string(entry.path()).expect("journal buffer reads");
+        let text = std::fs::read_to_string(entry.path()).expect("journal reads");
         for line in text.lines() {
             let value: serde_json::Value =
                 serde_json::from_str(line).expect("journal line is JSON");
@@ -514,22 +566,22 @@ fn journal_review_decision(home: &Path) -> serde_json::Value {
     found.expect("a review-decision event in the journal")
 }
 
-/// The whole content of every journal buffer file under `home`, concatenated.
+/// The whole content of every journal file under `home`, concatenated.
 fn journal_text(home: &Path) -> String {
-    let buffer_dir = home.join(".osf/state/buffer");
+    let runs_dir = home.join(".osf/state/runs");
     let mut text = String::new();
-    let Ok(entries) = std::fs::read_dir(&buffer_dir) else {
+    let Ok(entries) = std::fs::read_dir(&runs_dir) else {
         return text;
     };
     for entry in entries {
         let entry = entry.expect("dir entry reads");
-        text.push_str(&std::fs::read_to_string(entry.path()).expect("journal buffer reads"));
+        text.push_str(&std::fs::read_to_string(entry.path()).expect("journal reads"));
     }
     text
 }
 
 /// Asserts `secret` is nowhere in `output`'s standard output or standard
-/// error, nor in any journal buffer file under `home`, nor (when given) in
+/// error, nor in any journal file under `home`, nor (when given) in
 /// the file at `sarif_out`.
 fn assert_no_leak(
     secret: &str,
@@ -558,14 +610,14 @@ fn assert_no_leak(
     }
 }
 
-/// The payload of the first `review-answer` event in the journal buffer
+/// The payload of the first `review-answer` event in the journal
 /// under `home`.
 fn journal_first_review_answer(home: &Path) -> serde_json::Value {
-    let buffer_dir = home.join(".osf/state/buffer");
-    let entries = std::fs::read_dir(&buffer_dir).expect("journal buffer dir reads");
+    let runs_dir = home.join(".osf/state/runs");
+    let entries = std::fs::read_dir(&runs_dir).expect("journal dir reads");
     for entry in entries {
         let entry = entry.expect("dir entry reads");
-        let text = std::fs::read_to_string(entry.path()).expect("journal buffer reads");
+        let text = std::fs::read_to_string(entry.path()).expect("journal reads");
         for line in text.lines() {
             let value: serde_json::Value =
                 serde_json::from_str(line).expect("journal line is JSON");
@@ -879,6 +931,33 @@ fn reduce_saved_files(
     fakes.run(&repo.dir, &home, &args)
 }
 
+/// A folder given to `review reduce` stands for the reviewer files inside it,
+/// so a workflow passes the folder it downloaded and lists no file.
+#[test]
+fn reduce_takes_a_folder_of_saved_runs_as_its_files() {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::Answers(&fixture("valid.json"))),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo("reduce-folder", &fakes.osf_toml);
+    let saved = TempDir::new("review-run-reduce-folder");
+    let codex = save_run(&fakes, &repo, &saved, "codex");
+    let claude = save_run(&fakes, &repo, &saved, "claude");
+    let listed = reduce_saved_files(&fakes, &repo, "folder-listed", &[&claude, &codex]);
+    let folder = saved.to_string_lossy().into_owned();
+    let by_folder = reduce_saved_files(&fakes, &repo, "folder-given", &[&folder]);
+    assert_eq!(
+        listed.status.code(),
+        by_folder.status.code(),
+        "{}",
+        stdout_of(&by_folder)
+    );
+    assert_eq!(stdout_of(&listed), stdout_of(&by_folder));
+}
+
 /// Two families that each saved a single answered round do not reach the
 /// quorum: a family needs two answered rounds, so the lens is could-not-run.
 #[test]
@@ -1004,8 +1083,8 @@ fn a_could_not_run_verdict_reports_no_score_or_threshold() {
     assert_eq!(verdict_line, "verdict: could-not-run", "{stdout}");
     assert!(!verdict_line.contains("score"), "{verdict_line}");
     let decision = journal_review_decision(&home);
-    assert_eq!(decision.get("score"), Some(&serde_json::Value::Null));
-    assert_eq!(decision.get("threshold"), Some(&serde_json::Value::Null));
+    assert!(decision.get("score").is_none(), "{decision}");
+    assert!(decision.get("threshold").is_none(), "{decision}");
 }
 
 #[test]
@@ -1252,6 +1331,113 @@ fn a_secret_inside_a_recognised_error_is_named_by_category_only() {
     }
 }
 
+/// Every attempt's `cause` in a saved run's JSON, for the one lens.
+fn saved_causes(saved: &str) -> Vec<Option<osf::review_run::AttemptCause>> {
+    let run: osf::review_run::ReviewerRun =
+        serde_json::from_str(saved).expect("the saved run is JSON");
+    run.lenses
+        .into_iter()
+        .flat_map(|lens| lens.attempts)
+        .map(|attempt| attempt.cause)
+        .collect()
+}
+
+#[test]
+fn a_failed_attempt_keeps_the_providers_words_and_the_basis() {
+    for agent in reviewer_agents() {
+        let (_, saved) = save_failed_run(
+            agent,
+            Fake::FailsWithText("ERROR: unexpected status 429 Too Many Requests: slow down"),
+            "cause-kept",
+        );
+        let saved = saved.expect("the file is still written");
+        let causes = saved_causes(&saved);
+        assert!(!causes.is_empty(), "{agent}: {saved}");
+        for cause in causes {
+            let cause = cause.expect("a failed attempt saves its cause");
+            assert!(cause.tail.contains("slow down"), "{agent}: {cause:?}");
+            assert_eq!(cause.basis.as_deref(), Some("http status 429"), "{agent}");
+        }
+    }
+}
+
+/// A line that holds a secret is replaced whole by the pattern redaction, so
+/// the tail keeps the cause's basis and never the secret, on the console, the
+/// journal, SARIF and the saved file alike.
+#[test]
+fn a_secret_in_a_failed_attempts_output_never_reaches_the_saved_tail() {
+    for agent in reviewer_agents() {
+        let secret = common::fake_provider_key("sk-");
+        let text = format!("ERROR: status 429 Too Many Requests: key {secret}");
+        let (journal, saved) =
+            assert_secret_stays_out(agent, Fake::FailsWithText(&text), &secret, "cause-secret");
+        let causes = saved_causes(&saved);
+        assert!(!causes.is_empty(), "{agent}: {saved}");
+        for cause in causes {
+            let cause = cause.expect("a failed attempt saves its cause");
+            assert!(!cause.tail.is_empty(), "{agent}");
+            assert_eq!(cause.basis.as_deref(), Some("http status 429"), "{agent}");
+        }
+        assert!(!journal.contains("Too Many Requests"), "{agent}: {journal}");
+    }
+}
+
+/// The reviewer's held key, in plain, base64 and hex form, is removed from the
+/// saved tail, and the tail keeps only its last 40 lines.
+#[test]
+#[cfg(unix)]
+fn a_failed_attempts_tail_is_limited_to_forty_lines_and_holds_no_held_key() {
+    let key = "reviewer-key-7c2e5b19d0a84f36";
+    let script = format!(
+        "i=1\nwhile [ $i -le 60 ]; do echo \"line $i\" 1>&2; i=$((i+1)); done\n\
+         echo \"ERROR: status 429 Too Many Requests plain {key} b64 {} hex {}\" 1>&2\nexit 1",
+        base64_of(key),
+        hex_of(key)
+    );
+    let fakes = Fakes::new("", &[("codex", Fake::Script(script))]);
+    let repo = review_repo("cause-tail-limit", &fakes.osf_toml);
+    let saved = TempDir::new("review-run-cause-tail-limit");
+    let file = saved.join("codex.json").to_string_lossy().into_owned();
+    let home = common::isolated_home("review-run-cause-tail-limit");
+    let output = fakes.run_with_env(
+        &repo.dir,
+        &home,
+        &[("CODEX_API_KEY", key)],
+        &[
+            "review",
+            "run",
+            "--reviewer",
+            "codex",
+            "--out",
+            &file,
+            "--base",
+            "origin/main",
+        ],
+    );
+    let text = std::fs::read_to_string(&file)
+        .unwrap_or_else(|e| panic!("--out: {e}: {}", String::from_utf8_lossy(&output.stderr)));
+    for form in [key.to_string(), base64_of(key), hex_of(key)] {
+        assert!(!text.contains(&form), "the saved run holds {form}: {text}");
+    }
+    let causes = saved_causes(&text);
+    assert!(!causes.is_empty(), "{text}");
+    for cause in causes {
+        let cause = cause.expect("a failed attempt saves its cause");
+        let tail = cause.tail;
+        let lines: Vec<&str> = tail.lines().collect();
+        assert_eq!(lines.len(), 40, "{tail}");
+        assert_eq!(lines.first(), Some(&"line 22"), "{tail}");
+        assert!(
+            lines
+                .get(39)
+                .is_some_and(|l| l.contains("Too Many Requests")),
+            "{tail}"
+        );
+        assert!(tail.contains("a secret this job holds"), "{tail}");
+        assert_eq!(cause.basis.as_deref(), Some("http status 429"));
+    }
+}
+
 #[test]
 fn a_secret_in_an_invalid_answers_property_name_never_reaches_any_output() {
     let dir = TempDir::new("osf-review-invalid-secret");
@@ -1474,11 +1660,12 @@ fn opencode_on_an_unknown_model_is_could_not_run_and_never_started() {
     assert!(!opencode.contains("\"result\":\"answered\""), "{opencode}");
 }
 
-/// No `Code-Generator:` trailer at all on the reviewed commit records the
-/// builder family as `unknown`, and every enabled reviewer still runs, the
-/// same as before this module knew about builder families at all.
+/// No `Code-Generator:` trailer at all on the reviewed commit leaves the
+/// builder family unknown. The review runs anyway, tries every configured
+/// reviewer, and says that independence was not achieved. Its verdict counts
+/// like any other.
 #[test]
-fn no_builder_family_detected_records_unknown_and_runs_every_reviewer() {
+fn no_builder_family_detected_tries_every_reviewer_and_says_so() {
     let fakes = Fakes::new(
         "",
         &[
@@ -1486,19 +1673,27 @@ fn no_builder_family_detected_records_unknown_and_runs_every_reviewer() {
             ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
         ],
     );
-    let repo = review_repo("no-builder-family", &fakes.osf_toml);
+    let repo = review_repo_without_trailer("no-builder-family", &fakes.osf_toml);
     let home = common::isolated_home("review-run-no-builder-family");
     let output = fakes.run(
         &repo.dir,
         &home,
         &["review", "run", "--base", "origin/main"],
     );
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("verdict: pass"), "{stdout}");
     assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        stdout.contains("builder family unknown, independence not achieved")
+            && stdout.contains("no Code-Generator trailer"),
+        "{stdout}"
     );
+    for reviewer in ["codex", "claude"] {
+        assert!(
+            journal_lines_of(&home, reviewer).contains("\"result\":\"answered\""),
+            "{reviewer} was tried"
+        );
+    }
     let decision = journal_review_decision(&home);
     let builder_families: Vec<&str> = decision
         .get("builder_families")
@@ -1508,6 +1703,476 @@ fn no_builder_family_detected_records_unknown_and_runs_every_reviewer() {
         .map(|v| v.as_str().expect("a family name"))
         .collect();
     assert_eq!(builder_families, vec!["unknown"]);
+}
+
+/// With an unknown builder family the first reviewer fails, and the second is
+/// still tried before the review settles: both appear in the journal, the
+/// failure with its error text.
+#[test]
+fn an_unknown_builder_family_tries_the_next_reviewer_after_a_failure() {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::FailsWithText("ERROR: 401 Unauthorized")),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo_built_by("unknown-then-next", &fakes.osf_toml, "Some New Model");
+    let home = common::isolated_home("review-run-unknown-then-next");
+    let output = fakes.run(
+        &repo.dir,
+        &home,
+        &["review", "run", "--base", "origin/main"],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("builder family unknown, independence not achieved"),
+        "{stdout}"
+    );
+    let first = journal_lines_of(&home, "codex");
+    assert!(
+        first.contains("\"result\":\"could-not-run\"") && first.contains("rejected the credential"),
+        "{first}"
+    );
+    assert!(
+        journal_lines_of(&home, "claude").contains("\"result\":\"answered\""),
+        "the second reviewer was tried"
+    );
+}
+
+/// The reviewer of another family fails with an error text, so the reviewer of
+/// the builder's family counts as the last resort, and the summary records
+/// that text as the evidence that the other family was unavailable.
+#[test]
+fn the_builder_s_family_is_the_last_resort_and_records_why_another_failed() {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::FailsWithText("ERROR: 401 Unauthorized")),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo_built_by("last-resort", &fakes.osf_toml, "Claude Sonnet 5");
+    let home = common::isolated_home("review-run-last-resort");
+    let output = fakes.run(
+        &repo.dir,
+        &home,
+        &["review", "run", "--base", "origin/main"],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("reviewer family same as builder, independence not achieved")
+            && stdout.contains("reviewer codex (openai) did not answer")
+            && stdout.contains("rejected the credential"),
+        "{stdout}"
+    );
+    assert!(
+        journal_lines_of(&home, "claude").contains("\"result\":\"answered\""),
+        "the builder's family ran as the last resort"
+    );
+}
+
+/// A reviewer of another family that was never tried is no evidence that
+/// another family was unavailable: with only the builder's family saved, the
+/// reduce step does not count it, and says which reviewer was never tried.
+#[test]
+fn an_untried_reviewer_of_another_family_is_not_evidence_for_the_last_resort() {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::Answers(&fixture("valid.json"))),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo_built_by("untried-evidence", &fakes.osf_toml, "Claude Sonnet 5");
+    let home = common::isolated_home("review-run-untried-evidence");
+    let dir = TempDir::new("osf-review-untried-evidence");
+    let file = dir.join("claude.json").display().to_string();
+    let job = fakes.run(
+        &repo.dir,
+        &home,
+        &[
+            "review",
+            "run",
+            "--reviewer",
+            "claude",
+            "--out",
+            &file,
+            "--base",
+            "origin/main",
+        ],
+    );
+    assert!(job.status.success(), "{}", stdout_of(&job));
+    let reduced = reduce_saved_files(&fakes, &repo, "untried-evidence", &[&file]);
+    let stdout = stdout_of(&reduced);
+    assert_eq!(reduced.status.code(), Some(2), "{stdout}");
+    assert!(
+        stdout.contains("reviewer codex of another family was never tried"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("not counted as the last resort"),
+        "{stdout}"
+    );
+}
+
+/// When a reviewer of another family answers, the builder's family is never
+/// started: it is not the last resort.
+#[test]
+fn the_builder_s_family_is_not_started_when_another_family_answers() {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::Answers(&fixture("valid.json"))),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo_built_by("not-last-resort", &fakes.osf_toml, "Claude Sonnet 5");
+    let home = common::isolated_home("review-run-not-last-resort");
+    let output = fakes.run(
+        &repo.dir,
+        &home,
+        &["review", "run", "--base", "origin/main"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let second = journal_lines_of(&home, "claude");
+    assert!(
+        !second.contains("\"result\":\"answered\"") && second.contains("skipped"),
+        "{second}"
+    );
+}
+
+/// A trailer that names no family does not stop the review for any agent in
+/// the shared list: that agent, as the one reviewer, answers, and the note
+/// names the commit and a fixed cause, not the trailer text.
+#[test]
+fn an_unrecognised_trailer_runs_each_agent_and_says_independence_was_not_achieved() {
+    let valid = std::fs::read_to_string(fixture("valid.json")).expect("fixture reads");
+    for agent in reviewer_agents() {
+        let dir = TempDir::new("osf-review-unknown-trailer");
+        let file = write_answer_file(&dir, "answer.json", &as_printed_by(agent, &valid));
+        let fakes = Fakes::new("", &[(agent, Fake::Answers(&file))]);
+        let repo = review_repo_built_by(
+            &format!("unknown-trailer-{agent}"),
+            &fakes.osf_toml,
+            "Some New Model",
+        );
+        let home = common::isolated_home(&format!("review-run-unknown-trailer-{agent}"));
+        let output = fakes.run(
+            &repo.dir,
+            &home,
+            &["review", "run", "--base", "origin/main"],
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{agent}: {stdout}");
+        assert!(stdout.contains("verdict: pass"), "{agent}: {stdout}");
+        assert!(
+            stdout.contains("builder family unknown, independence not achieved")
+                && stdout.contains("Code-Generator trailer names no known model family")
+                && !stdout.contains("Some New Model"),
+            "{agent}: {stdout}"
+        );
+        assert!(
+            journal_lines_of(&home, agent).contains("\"result\":\"answered\""),
+            "{agent}"
+        );
+    }
+}
+
+/// When every configured reviewer is of the builder's family, the first one
+/// still reviews and the note says so, for each agent in the shared list.
+/// The builder's trailer names the agent's own family.
+#[test]
+fn a_reviewer_of_the_builder_s_family_runs_when_no_other_family_is_configured() {
+    let valid = std::fs::read_to_string(fixture("valid.json")).expect("fixture reads");
+    for agent in reviewer_agents() {
+        let family = osf::agents::AGENTS
+            .iter()
+            .find(|a| a.name == agent)
+            .and_then(|a| a.family_for(None).ok())
+            .expect("a reviewer agent with a known family");
+        let dir = TempDir::new("osf-review-same-family");
+        let file = write_answer_file(&dir, "answer.json", &as_printed_by(agent, &valid));
+        let fakes = Fakes::new("", &[(agent, Fake::Answers(&file))]);
+        let repo = review_repo_built_by(
+            &format!("same-family-{agent}"),
+            &fakes.osf_toml,
+            &format!("{family} some-model"),
+        );
+        let home = common::isolated_home(&format!("review-run-same-family-{agent}"));
+        let output = fakes.run(
+            &repo.dir,
+            &home,
+            &["review", "run", "--base", "origin/main"],
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{agent}: {stdout}");
+        assert!(stdout.contains("verdict: pass"), "{agent}: {stdout}");
+        assert!(
+            stdout.contains("reviewer family same as builder, independence not achieved")
+                && stdout.contains("no reviewer of another family is configured"),
+            "{agent}: {stdout}"
+        );
+        assert!(
+            journal_lines_of(&home, agent).contains("\"result\":\"answered\""),
+            "{agent}"
+        );
+    }
+}
+
+/// Whichever way a trailer names its model, the family is read from it:
+/// each form leaves claude (anthropic) out, and the run says so.
+#[test]
+fn vendor_first_and_model_first_trailers_both_leave_the_same_family_out() {
+    for (index, trailer) in [
+        "Anthropic Claude Code claude-sonnet-5-5",
+        "Claude Sonnet 5.5",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let fakes = Fakes::new(
+            "",
+            &[
+                ("codex", Fake::Answers(&fixture("valid.json"))),
+                ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+                ("opencode", Fake::Answers(&fixture("valid.json"))),
+            ],
+        );
+        let repo = review_repo_built_by(
+            &format!("trailer-forms-{index}"),
+            &fakes.osf_toml_with_qwen_opencode(),
+            trailer,
+        );
+        let home = common::isolated_home(&format!("review-run-trailer-forms-{index}"));
+        let output = fakes.run(
+            &repo.dir,
+            &home,
+            &["review", "run", "--base", "origin/main"],
+        );
+        assert!(
+            output.status.success(),
+            "{trailer}: stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(
+                "note: reviewer claude skipped: same model family as the builder (anthropic)"
+            ),
+            "{trailer}: {stdout}"
+        );
+    }
+}
+
+/// A reviewer left out as the builder's family records why in its saved run,
+/// instead of an empty attempt list that reads like a clean result.
+#[test]
+fn a_skipped_reviewer_s_saved_run_records_the_reason() {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::Answers(&fixture("valid.json"))),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo_built_by(
+        "skipped-reason",
+        &fakes.osf_toml,
+        "Anthropic Claude Code claude-sonnet-5-5",
+    );
+    let home = common::isolated_home("review-run-skipped-reason");
+    let file = repo.dir.join("claude.json").display().to_string();
+    let job = fakes.run(
+        &repo.dir,
+        &home,
+        &[
+            "review",
+            "run",
+            "--reviewer",
+            "claude",
+            "--out",
+            &file,
+            "--base",
+            "origin/main",
+        ],
+    );
+    assert!(
+        job.status.success(),
+        "{}",
+        String::from_utf8_lossy(&job.stderr)
+    );
+    let run: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).expect("saved run reads"))
+            .expect("saved run is JSON");
+    assert_eq!(
+        run.get("not_run").and_then(serde_json::Value::as_str),
+        Some("skipped: same model family as the builder (anthropic)"),
+        "{run}"
+    );
+}
+
+/// A credential in a trailer, even one with `<` inside its quotes, reaches no
+/// destination: the diagnostic names the commit and a fixed cause, never the
+/// trailer's text. Checked in the saved run, the journal, stdout, stderr and
+/// the posted payload.
+#[test]
+#[cfg(unix)]
+fn a_credential_in_a_trailer_reaches_no_destination() {
+    // The trailer's model name stops at the first `<`, which here sits inside
+    // the quotes, so the credential loses its closing quote.
+    let secret = "Ab3dE6gH9kLmNp7Q";
+    let trailer = format!("Some New Model PASSWORD=\"{secret}<tail\"");
+    let fakes = Fakes::new("", &[("codex", Fake::Answers(&fixture("valid.json")))]);
+    let repo = review_repo_built_by("unknown-secret", &fakes.osf_toml, &trailer);
+    let home = common::isolated_home("review-run-unknown-secret");
+    let gh_holder = TempDir::new("review-run-unknown-secret-gh");
+    let gh_dir = write_fake_gh(&gh_holder, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+    let path = path_with_dir_first(&gh_dir);
+    let payload_file = gh_holder.join("payload.json");
+    let payload_path = payload_file.display().to_string();
+
+    // Saved JSON.
+    let file = repo.dir.join("codex.json").display().to_string();
+    let job = fakes.run(
+        &repo.dir,
+        &home,
+        &[
+            "review",
+            "run",
+            "--reviewer",
+            "codex",
+            "--out",
+            &file,
+            "--base",
+            "origin/main",
+        ],
+    );
+    assert!(
+        job.status.success(),
+        "{}",
+        String::from_utf8_lossy(&job.stderr)
+    );
+    let saved = std::fs::read_to_string(&file).expect("saved run reads");
+    assert!(!saved.contains(secret), "saved JSON: {saved}");
+
+    // Console, journal and posted summary.
+    let output = fakes.run_with_env(
+        &repo.dir,
+        &home,
+        &[("PATH", &path), ("FAKE_GH_PAYLOAD", &payload_path)],
+        &[
+            "review",
+            "run",
+            "--base",
+            "origin/main",
+            "--post-to",
+            "open-software-factory/widgets#7",
+        ],
+    );
+    let console = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(console.contains("names no known model family"), "{console}");
+    assert!(!console.contains(secret), "console: {console}");
+    assert!(!journal_text(&home).contains(secret), "journal");
+    let payload = std::fs::read_to_string(&payload_file).expect("the fake gh saved the payload");
+    assert!(payload.contains("names no known model family"), "{payload}");
+    assert!(!payload.contains(secret), "posted summary: {payload}");
+}
+
+/// Fifty commits without a trailer still post the review: the
+/// note names the first few and counts the rest, so the body stays in its limit.
+#[test]
+#[cfg(unix)]
+fn many_commits_without_a_trailer_still_post_a_review_within_the_limit() {
+    let fakes = Fakes::new("", &[("codex", Fake::Answers(&fixture("valid.json")))]);
+    let repo = review_repo_without_trailer("many-untrailed", &fakes.osf_toml);
+    for n in 0..50 {
+        repo.write("README.md", &format!("base\nplus change {n}\n"));
+        repo.commit(&format!("change {n} without attribution"));
+    }
+    let home = common::isolated_home("review-run-many-untrailed");
+    let gh_holder = TempDir::new("review-run-many-untrailed-gh");
+    let gh_dir = write_fake_gh(&gh_holder, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+    let path = path_with_dir_first(&gh_dir);
+    let payload_file = gh_holder.join("payload.json");
+    let payload_path = payload_file.display().to_string();
+    let output = fakes.run_with_env(
+        &repo.dir,
+        &home,
+        &[("PATH", &path), ("FAKE_GH_PAYLOAD", &payload_path)],
+        &[
+            "review",
+            "run",
+            "--base",
+            "origin/main",
+            "--post-to",
+            "open-software-factory/widgets#7",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("posted review"), "{stdout}");
+    let payload: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&payload_file).expect("the fake gh saved the payload"),
+    )
+    .expect("payload is JSON");
+    let body = payload
+        .get("body")
+        .and_then(serde_json::Value::as_str)
+        .expect("a body");
+    assert!(body.len() <= 2000, "{}", body.len());
+    assert!(
+        body.contains("more commits with an unknown builder family"),
+        "{body}"
+    );
+    assert_eq!(
+        payload.get("event").and_then(serde_json::Value::as_str),
+        Some("APPROVE")
+    );
+}
+
+/// A saved run of the reviewer that runs without independence holds its
+/// attempts and no reason for sitting out; the reduce step adds the note.
+#[test]
+fn an_unknown_builder_family_still_gives_a_saved_run_with_attempts() {
+    let fakes = Fakes::new("", &[("codex", Fake::Answers(&fixture("valid.json")))]);
+    let repo = review_repo_built_by("unknown-saved", &fakes.osf_toml, "Some New Model");
+    let home = common::isolated_home("review-run-unknown-saved");
+    let file = repo.dir.join("codex.json").display().to_string();
+    let job = fakes.run(
+        &repo.dir,
+        &home,
+        &[
+            "review",
+            "run",
+            "--reviewer",
+            "codex",
+            "--out",
+            &file,
+            "--base",
+            "origin/main",
+        ],
+    );
+    assert!(
+        job.status.success(),
+        "{}",
+        String::from_utf8_lossy(&job.stderr)
+    );
+    let text = std::fs::read_to_string(&file).expect("saved run reads");
+    let run: serde_json::Value = serde_json::from_str(&text).expect("saved run is JSON");
+    assert!(run.get("not_run").is_none(), "{run}");
+    assert!(
+        run.pointer("/lenses/0/attempts")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|attempts| !attempts.is_empty()),
+        "{run}"
+    );
 }
 
 /// `--builder-family` overrides detection entirely: the family it names is
@@ -1663,10 +2328,9 @@ fn omitting_config_root_reads_configuration_from_the_repository_under_review() {
     );
 }
 
-/// `--warn-only` still runs the review and still prints the verdict, but
-/// the process always exits 0, whatever that verdict is.
+/// A kept must-fix finding fails the push.
 #[test]
-fn warn_only_prints_the_verdict_but_never_fails() {
+fn a_kept_blocker_fails_the_push() {
     let fakes = Fakes::new(
         "",
         &[
@@ -1674,16 +2338,16 @@ fn warn_only_prints_the_verdict_but_never_fails() {
             ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
         ],
     );
-    let repo = review_repo("warn-only-blocker", &fakes.osf_toml);
-    let home = common::isolated_home("review-run-warn-only-blocker");
+    let repo = review_repo("kept-blocker", &fakes.osf_toml);
+    let home = common::isolated_home("review-run-kept-blocker");
     let output = fakes.run(
         &repo.dir,
         &home,
-        &["review", "run", "--base", "origin/main", "--warn-only"],
+        &["review", "run", "--base", "origin/main"],
     );
     assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
+        !output.status.success(),
+        "a must-fix finding fails the gate: stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1691,18 +2355,325 @@ fn warn_only_prints_the_verdict_but_never_fails() {
     assert!(stdout.contains("verdict: fail"), "{stdout}");
 }
 
-/// `--warn-only` also swallows a could-not-run verdict, the same as a fail.
+/// A kept should-fix finding fails the push too, which the verdict alone
+/// does not veto.
 #[test]
-fn warn_only_never_fails_on_could_not_run_either() {
-    let repo = review_repo("warn-only-could-not-run", "");
-    let home = common::isolated_home("review-run-warn-only-could-not-run");
-    let output = common::run_osf(
+fn a_kept_should_fix_fails_the_push() {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::Answers(&fixture("should-fix.json"))),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo("kept-should-fix", &fakes.osf_toml);
+    let home = common::isolated_home("review-run-kept-should-fix");
+    let output = fakes.run(
         &repo.dir,
         &home,
-        &["review", "run", "--base", "origin/main", "--warn-only"],
+        &["review", "run", "--base", "origin/main"],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a should-fix finding fails the gate as a finding, not a could-not-run: stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A maybe-fix finding is a question for a person, not a blocker.
+#[test]
+fn a_maybe_fix_finding_does_not_fail_the_push() {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::Answers(&fixture("maybe-fix.json"))),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo("maybe-fix", &fakes.osf_toml);
+    let home = common::isolated_home("review-run-maybe-fix");
+    let output = fakes.run(
+        &repo.dir,
+        &home,
+        &["review", "run", "--base", "origin/main"],
     );
     assert!(
         output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The pull-request reduce step fails on a kept should-fix finding, the
+/// same rule as the push.
+#[test]
+fn the_pull_request_reduce_step_fails_on_a_kept_should_fix() {
+    let fakes = Fakes::new("", &[("codex", Fake::Answers(&fixture("should-fix.json")))]);
+    let repo = review_repo("reduce-should-fix", &fakes.osf_toml);
+    let home = common::isolated_home("review-run-reduce-should-fix");
+    let saved = TempDir::new("review-run-reduce-should-fix-saved");
+    let file = saved.join("codex.json").to_string_lossy().into_owned();
+    let run = fakes.run(
+        &repo.dir,
+        &home,
+        &[
+            "review",
+            "run",
+            "--reviewer",
+            "codex",
+            "--out",
+            &file,
+            "--base",
+            "origin/main",
+        ],
+    );
+    assert!(
+        run.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let reduced = fakes.run(
+        &repo.dir,
+        &home,
+        &["review", "reduce", "--base", "origin/main", &file],
+    );
+    assert_eq!(
+        reduced.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&reduced.stdout),
+        String::from_utf8_lossy(&reduced.stderr)
+    );
+    // The reduce path never spends the pre-push budget, so four calls stay
+    // failures rather than the fourth becoming a budget pass.
+    for _ in 0..3 {
+        let again = fakes.run(
+            &repo.dir,
+            &home,
+            &["review", "reduce", "--base", "origin/main", &file],
+        );
+        assert_eq!(
+            again.status.code(),
+            Some(1),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&again.stdout),
+            String::from_utf8_lossy(&again.stderr)
+        );
+    }
+}
+
+/// The pre-push budget: three failed rounds stop a push, and the fourth
+/// lets it through with the findings recorded.
+#[test]
+fn the_pre_push_budget_lets_a_push_through_after_the_limit() {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::Answers(&fixture("blocker.json"))),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo("pre-push-budget", &fakes.osf_toml);
+    let home = common::isolated_home("review-run-pre-push-budget");
+    let mut codes = Vec::new();
+    for _ in 0..4 {
+        let output = fakes.run(
+            &repo.dir,
+            &home,
+            &["review", "run", "--base", "origin/main"],
+        );
+        codes.push(output.status.code());
+        assert!(
+            output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_eq!(codes, vec![Some(1), Some(1), Some(1), Some(0)]);
+}
+
+/// A pass clears the counts, so the next failure counts from one again, and
+/// the counts live under the journal state, never in the worktree.
+#[test]
+fn a_pass_clears_the_round_counts_kept_in_the_journal_state() {
+    let answer = TempDir::new("review-run-pass-clears-answer");
+    let answer_path = answer.join("answer.json");
+    let blocker = std::fs::read_to_string(fixture("blocker.json")).expect("blocker fixture reads");
+    let valid = std::fs::read_to_string(fixture("valid.json")).expect("valid fixture reads");
+    std::fs::write(&answer_path, &blocker).expect("answer writes");
+    let answer_arg = answer_path.to_string_lossy().into_owned();
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::Answers(&answer_arg)),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo("pass-clears", &fakes.osf_toml);
+    let home = common::isolated_home("review-run-pass-clears");
+    let run = || {
+        fakes.run(
+            &repo.dir,
+            &home,
+            &["review", "run", "--base", "origin/main"],
+        )
+    };
+
+    let failed = run();
+    assert_eq!(
+        failed.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&failed.stdout),
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    let rounds = home.join(".osf").join("state").join("review-rounds");
+    assert!(
+        rounds.is_dir(),
+        "the round counts live under the journal state"
+    );
+    assert!(
+        !repo.dir.join(".osf/out/review-rounds.json").exists(),
+        "no round count lives in the worktree"
+    );
+
+    std::fs::write(&answer_path, &valid).expect("answer writes");
+    let passed = run();
+    assert_eq!(
+        passed.status.code(),
+        Some(0),
+        "a clean review passes: stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&passed.stdout),
+        String::from_utf8_lossy(&passed.stderr)
+    );
+    let remaining = std::fs::read_dir(&rounds).map_or(0, std::fs::ReadDir::count);
+    assert_eq!(remaining, 0, "a pass removes the round counts");
+
+    std::fs::write(&answer_path, &blocker).expect("answer writes");
+    let failed_again = run();
+    assert_eq!(
+        failed_again.status.code(),
+        Some(1),
+        "a failure after a pass counts from one again: stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&failed_again.stdout),
+        String::from_utf8_lossy(&failed_again.stderr)
+    );
+}
+
+/// Past the could-not-run limit the gate reports blocked, and it never lets
+/// the push through on a review that did not happen.
+#[test]
+fn a_could_not_run_streak_ends_blocked_with_a_message() {
+    let repo = review_repo("cnr-limit", "");
+    let home = common::isolated_home("review-run-cnr-limit");
+    for round in 1..=4 {
+        let output = common::run_osf(
+            &repo.dir,
+            &home,
+            &["review", "run", "--base", "origin/main"],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if round < 4 {
+            assert!(
+                !text.contains("past the limit"),
+                "round {round} must not report the limit yet: {text}"
+            );
+        } else {
+            assert!(text.contains("could not run 4 rounds"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_configured_could_not_run_limit_is_used() {
+    let repo = review_repo("cnr-configured", "[review]\ncould_not_run_rounds = 2\n");
+    let home = common::isolated_home("review-run-cnr-configured");
+    for round in 1..=3 {
+        let output = common::run_osf(
+            &repo.dir,
+            &home,
+            &["review", "run", "--base", "origin/main"],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if round < 3 {
+            assert!(
+                !text.contains("past the limit"),
+                "round {round} must not report the limit yet: {text}"
+            );
+        } else {
+            assert!(text.contains("could not run 3 rounds"), "{text}");
+        }
+    }
+}
+
+/// A missing credential is decided before any reviewer process starts, so
+/// the run cannot wait out a timeout and then retry.
+#[test]
+fn a_missing_credential_stops_the_review_before_any_process() {
+    let rec = TempDir::new("review-run-preflight-rec");
+    let fakes = Fakes::without_credentials(
+        "",
+        &[("codex", Fake::Records(&fixture("valid.json"), &rec))],
+    );
+    let repo = review_repo("preflight-missing", &fakes.osf_toml);
+    let home = common::isolated_home("review-run-preflight-missing");
+    let output = fakes.run(
+        &repo.dir,
+        &home,
+        &["review", "run", "--base", "origin/main"],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("could-not-run"), "{text}");
+    let journal = journal_lines_of(&home, "codex");
+    assert!(
+        journal.contains("CODEX_API_KEY") || journal.contains(".codex/auth.json"),
+        "{journal}"
+    );
+    assert!(
+        !rec.join("started").exists(),
+        "the harness must not start when the credential is missing"
+    );
+}
+
+/// A review that could not run is a verification that did not happen, so it
+/// fails the gate like a finding does.
+#[test]
+fn a_could_not_run_fails_the_push() {
+    let repo = review_repo("could-not-run-fails", "");
+    let home = common::isolated_home("review-run-could-not-run-fails");
+    let output = common::run_osf(
+        &repo.dir,
+        &home,
+        &["review", "run", "--base", "origin/main"],
+    );
+    assert!(
+        !output.status.success(),
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -1722,8 +2693,9 @@ fn write_fake_gh(dir: &Path, head_sha: &str) -> PathBuf {
         "#!/bin/sh\n\
          case \"$1 $2\" in\n\
          \x20\x20'pr view') echo '{{\"headRefOid\":\"{head_sha}\"}}' ;;\n\
+         \x20\x20'pr diff') if [ \"$FAKE_GH_DIFF\" = 'fail' ]; then echo 'gh: HTTP 406: diff too large' 1>&2; exit 1; fi; printf 'diff --git a/README.md b/README.md\\n--- a/README.md\\n+++ b/README.md\\n@@ -1 +1,2 @@\\n base\\n+plus a change to review\\n' ;;\n\
          \x20\x20'api -X')\n\
-         \x20\x20\x20\x20cat > /dev/null\n\
+         \x20\x20\x20\x20cat > \"${{FAKE_GH_PAYLOAD:-/dev/null}}\"\n\
          \x20\x20\x20\x20if [ \"$FAKE_GH_MODE\" = 'refuse' ]; then\n\
          \x20\x20\x20\x20\x20\x20echo 'gh: Review cannot be requested on your own pull \
          request (HTTP 422)' 1>&2\n\
@@ -1755,6 +2727,146 @@ fn write_fake_gh(dir: &Path, head_sha: &str) -> PathBuf {
 fn path_with_dir_first(dir: &Path) -> String {
     let ambient = std::env::var("PATH").unwrap_or_default();
     format!("{}:{ambient}", dir.display())
+}
+
+/// A finding on a file the pull request's diff does not touch is posted in
+/// the review body, never as an inline comment: GitHub refuses a review with
+/// an inline comment outside the diff (HTTP 422). The fake `gh` shows a diff
+/// of `README.md` alone, and the blocker finding points into `src/lib.rs`.
+#[test]
+#[cfg(unix)]
+fn post_to_puts_a_finding_outside_the_diff_in_the_body() {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::Answers(&fixture("blocker.json"))),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo("post-to-outside-diff", &fakes.osf_toml);
+    let home = common::isolated_home("review-run-post-to-outside-diff");
+    let gh_holder = TempDir::new("review-run-post-to-outside-diff-gh");
+    let gh_dir = write_fake_gh(&gh_holder, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+    let path = path_with_dir_first(&gh_dir);
+    let payload_file = gh_holder.join("payload.json");
+    let payload_path = payload_file.display().to_string();
+    let output = fakes.run_with_env(
+        &repo.dir,
+        &home,
+        &[("PATH", &path), ("FAKE_GH_PAYLOAD", &payload_path)],
+        &[
+            "review",
+            "run",
+            "--base",
+            "origin/main",
+            "--post-to",
+            "open-software-factory/widgets#7",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let payload: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&payload_file).expect("the fake gh saved the payload"),
+    )
+    .expect("payload is JSON");
+    assert_eq!(
+        payload
+            .get("comments")
+            .and_then(serde_json::Value::as_array),
+        Some(&Vec::new()),
+        "{payload}"
+    );
+    let body = payload
+        .get("body")
+        .and_then(serde_json::Value::as_str)
+        .expect("a body");
+    assert!(body.contains("Findings outside the diff"), "{body}");
+    assert!(body.contains("src/lib.rs:2"), "{body}");
+}
+
+/// Runs `--post-to` with a fake `gh` whose diff call fails, and returns the
+/// run's stdout and the review payload the fake `gh` kept.
+#[cfg(unix)]
+fn post_with_failing_diff(name: &str, answer: &str) -> (String, serde_json::Value) {
+    let fakes = Fakes::new(
+        "",
+        &[
+            ("codex", Fake::Answers(&fixture(answer))),
+            ("claude", Fake::Answers(&fixture("claude-envelope.json"))),
+        ],
+    );
+    let repo = review_repo(name, &fakes.osf_toml);
+    let home = common::isolated_home(&format!("review-run-{name}"));
+    let gh_holder = TempDir::new(&format!("review-run-{name}-gh"));
+    let gh_dir = write_fake_gh(&gh_holder, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+    let path = path_with_dir_first(&gh_dir);
+    let payload_file = gh_holder.join("payload.json");
+    let payload_path = payload_file.display().to_string();
+    let output = fakes.run_with_env(
+        &repo.dir,
+        &home,
+        &[
+            ("PATH", &path),
+            ("FAKE_GH_PAYLOAD", &payload_path),
+            ("FAKE_GH_DIFF", "fail"),
+        ],
+        &[
+            "review",
+            "run",
+            "--base",
+            "origin/main",
+            "--post-to",
+            "open-software-factory/widgets#7",
+        ],
+    );
+    let payload: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&payload_file).expect("the fake gh saved the payload"),
+    )
+    .expect("payload is JSON");
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        payload,
+    )
+}
+
+/// A diff GitHub refuses (HTTP 406 for a very large one) must not stop the
+/// review: every finding goes into the body, with a line saying why, and the
+/// verdict stays.
+#[test]
+#[cfg(unix)]
+fn post_to_places_findings_in_the_body_when_the_diff_cannot_be_read() {
+    let (stdout, payload) = post_with_failing_diff("post-to-diff-fails", "blocker.json");
+    assert!(stdout.contains("posted review"), "{stdout}");
+    assert_eq!(
+        payload
+            .get("comments")
+            .and_then(serde_json::Value::as_array),
+        Some(&Vec::new()),
+        "{payload}"
+    );
+    let body = payload
+        .get("body")
+        .and_then(serde_json::Value::as_str)
+        .expect("body");
+    assert!(body.contains("inline placement was unavailable"), "{body}");
+    assert!(body.contains("src/lib.rs:2"), "{body}");
+    assert_eq!(
+        payload.get("event").and_then(serde_json::Value::as_str),
+        Some("REQUEST_CHANGES")
+    );
+}
+
+/// With no finding to place, the diff is never asked for, so a refused diff
+/// changes nothing.
+#[test]
+#[cfg(unix)]
+fn post_to_with_no_findings_does_not_need_the_diff() {
+    let (stdout, payload) = post_with_failing_diff("post-to-no-findings-diff-fails", "valid.json");
+    assert!(stdout.contains("posted review"), "{stdout}");
+    let body = payload
+        .get("body")
+        .and_then(serde_json::Value::as_str)
+        .expect("body");
+    assert!(!body.contains("unavailable"), "{body}");
 }
 
 /// `--post-to` posts the kept findings by reusing `osf review post`'s own
@@ -3507,18 +4619,18 @@ fn write_lens_answers(dir: &Path, lenses: &[&str]) {
     }
 }
 
-/// Every `review-answer` payload in the journal buffer under `home`, in the
+/// Every `review-answer` payload in the journal under `home`, in the
 /// order the journal holds them.
 #[cfg(unix)]
 fn journal_review_answers(home: &Path) -> Vec<serde_json::Value> {
-    let buffer_dir = home.join(".osf/state/buffer");
+    let runs_dir = home.join(".osf/state/runs");
     let mut answers = Vec::new();
-    let Ok(entries) = std::fs::read_dir(&buffer_dir) else {
+    let Ok(entries) = std::fs::read_dir(&runs_dir) else {
         return answers;
     };
     for entry in entries {
         let entry = entry.expect("dir entry reads");
-        let text = std::fs::read_to_string(entry.path()).expect("journal buffer reads");
+        let text = std::fs::read_to_string(entry.path()).expect("journal reads");
         for line in text.lines() {
             let value: serde_json::Value =
                 serde_json::from_str(line).expect("journal line is JSON");
@@ -4065,7 +5177,7 @@ fn a_lens_whose_context_cannot_be_built_still_gets_a_could_not_run_event() {
     assert_eq!(event["result"], "could-not-run", "{answers:?}");
     let reason = event["reason"].as_str().unwrap_or_default();
     assert!(
-        reason.contains("no work item file was given"),
+        reason.contains("no work item was given"),
         "the reason names the missing work item: {reason}"
     );
 }
