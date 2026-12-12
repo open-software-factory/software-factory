@@ -23,7 +23,7 @@ const BANNED: [&str; 9] = [
 ];
 
 /// The provider-side files, each with why it may hold a banned word.
-const ALLOWED: [(&str, &str); 9] = [
+const ALLOWED: [(&str, &str); 10] = [
     ("docker_sandbox.rs", "the sandbox provider adapter itself"),
     (
         "sandbox_cli.rs",
@@ -50,6 +50,10 @@ const ALLOWED: [(&str, &str); 9] = [
     (
         "reviewers.rs",
         "the reviewer roster reads the factory-container flag; it is not the sandbox seam",
+    ),
+    (
+        "doctor.rs",
+        "the doctor reports the container runtime; it is not the sandbox seam",
     ),
 ];
 
