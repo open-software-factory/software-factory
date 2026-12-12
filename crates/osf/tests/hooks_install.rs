@@ -5,17 +5,11 @@
 mod common;
 use common::{git_with_hook_env, isolated_home, run_osf_with_env, unique_dir, TempRepo};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// `core.hooksPath`, read straight from the repository's own local config,
 /// `None` when it is not set. Never asserts: a test needs both outcomes.
 fn hooks_path_config(dir: &Path) -> Option<String> {
-    let mut command = Command::new("git");
-    command
-        .current_dir(dir)
-        .args(["config", "--local", "--get", "core.hooksPath"]);
-    osf::scrub_git_env(&mut command);
-    let output = command.output().expect("git runs");
+    let output = common::scratch_git::run(dir, &["config", "--local", "--get", "core.hooksPath"]);
     if !output.status.success() {
         return None;
     }
@@ -176,13 +170,13 @@ fn a_real_git_commit_runs_the_pre_commit_checkpoint() {
     );
 }
 
-/// Whether any journal buffer file under `home`'s state directory belongs to
+/// Whether any journal file under `home`'s state directory belongs to
 /// a run whose id starts with `prefix`: proof a checkpoint actually ran,
 /// rather than guessing at a check's own findings.
 fn journal_has_run_prefixed(prefix: &str, home: &Path) -> bool {
-    let buffer_dir = home.join(".osf").join("state").join("buffer");
-    std::fs::read_dir(&buffer_dir)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", buffer_dir.display()))
+    let runs_dir = home.join(".osf").join("state").join("runs");
+    std::fs::read_dir(&runs_dir)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", runs_dir.display()))
         .any(|entry| {
             entry
                 .expect("dir entry reads")
@@ -219,13 +213,7 @@ fn a_real_git_push_runs_the_pre_push_checkpoint() {
     repo.commit("a clean follow-up commit");
 
     let bare_dir = unique_dir("osf-hooks-install-push-bare.git");
-    let mut bare_init = Command::new("git");
-    bare_init.args(["init", "-q", "--bare"]).arg(&bare_dir);
-    osf::scrub_git_env(&mut bare_init);
-    assert!(
-        bare_init.status().expect("git init runs").success(),
-        "bare remote init failed"
-    );
+    common::scratch_git::init_bare(&bare_dir);
     repo.git(&[
         "remote",
         "add",
@@ -255,19 +243,19 @@ fn a_real_git_push_runs_the_pre_push_checkpoint() {
     let _ = std::fs::remove_dir_all(&bare_dir);
 }
 
-/// `prefix`'s one journal buffer file under `home`'s state directory,
+/// `prefix`'s one journal file under `home`'s state directory,
 /// parsed as one JSON value per line. Panics when no such file exists.
 fn journal_events_for_run_prefixed(prefix: &str, home: &Path) -> Vec<serde_json::Value> {
-    let buffer_dir = home.join(".osf").join("state").join("buffer");
-    let path = std::fs::read_dir(&buffer_dir)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", buffer_dir.display()))
+    let runs_dir = home.join(".osf").join("state").join("runs");
+    let path = std::fs::read_dir(&runs_dir)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", runs_dir.display()))
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .find(|p| {
             p.file_name()
                 .is_some_and(|n| n.to_string_lossy().starts_with(prefix))
         })
-        .unwrap_or_else(|| panic!("no journal buffer file starts with {prefix}"));
+        .unwrap_or_else(|| panic!("no journal file starts with {prefix}"));
     std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
         .lines()

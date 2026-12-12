@@ -5,6 +5,17 @@
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+/// Process-global state, so every test that sets an environment variable
+/// goes through `serial`.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn serial() -> MutexGuard<'static, ()> {
+    ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// A path unique to this process and this call, under the OS temp
 /// directory.

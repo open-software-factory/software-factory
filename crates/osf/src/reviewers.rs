@@ -36,6 +36,8 @@ pub struct Reviewer {
     /// the path of a file holding the prompt, for an agent that reads one
     /// from a file rather than from standard input.
     pub command: Vec<String>,
+    /// Extra environment from the agent's `[agents.launch]` template.
+    pub env: Vec<(String, String)>,
     /// The documented settings that hold this agent to read-only tools.
     /// With `None` the agent has no such mode and is never started.
     pub read_only: Option<ReadOnly>,
@@ -71,9 +73,33 @@ pub struct Reviewer {
     /// The read-only folder that holds the change's diff and log. It takes
     /// the place of `{review_dir}` in the read-only arguments and environment.
     pub review_dir: Option<PathBuf>,
+    /// Whether a launch template supplied this reviewer's command. A
+    /// template may carry its own authentication, which osf cannot see, so
+    /// the credential preflight does not judge it.
+    pub templated: bool,
 }
 
 impl Reviewer {
+    /// Whether one of this reviewer's own credential variables holds a
+    /// non-empty value. The preflight and the launch use this one check.
+    fn credential_in_environment(&self) -> bool {
+        self.credential_env
+            .iter()
+            .any(|var| std::env::var(var).is_ok_and(|value| !value.is_empty()))
+    }
+
+    /// The note for a reviewer whose credential variables are all empty.
+    /// `None` when one is set, or when the reviewer names none.
+    fn credential_missing_note(&self) -> Option<String> {
+        if self.credential_in_environment() || self.credential_env.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "credential variable {} is empty or not set",
+            self.credential_env.join(" or ")
+        ))
+    }
+
     /// `text` with `{review_dir}` replaced by the review folder's path.
     fn fill(&self, text: &str) -> String {
         match &self.review_dir {
@@ -89,10 +115,62 @@ impl Reviewer {
         self.family_error.is_none() && builder_families.contains(&self.family)
     }
 
+    /// Why this reviewer has no way to sign in, when it has none at all.
+    ///
+    /// A credential variable counts when its value is non-empty. A login
+    /// file counts when any one of its paths exists under `real_home`. When
+    /// no credential variable is set and every login path is missing, the
+    /// reviewer cannot answer, and no retry can change that: a missing key
+    /// or login is deterministic. `None` means a named credential is set, a
+    /// login file exists, the reviewer is templated, it names neither a
+    /// credential variable nor a login path, or the home is unknown so the
+    /// login files cannot be judged.
+    #[must_use]
+    pub fn missing_credentials(&self, real_home: Option<&Path>) -> Option<String> {
+        if self.templated {
+            return None;
+        }
+        if self.credential_in_environment() {
+            return None;
+        }
+        if self.credential_env.is_empty() && self.login_paths.is_empty() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if let Some(note) = self.credential_missing_note() {
+            parts.push(note);
+        }
+        // Without a real home the login files' presence is unknown, not
+        // absent. The credential variables can still be judged.
+        if let Some(home) = real_home {
+            let missing: Vec<&str> = self
+                .login_paths
+                .iter()
+                .map(String::as_str)
+                .filter(|path| !home.join(path).exists())
+                .collect();
+            if !self.login_paths.is_empty() && missing.len() != self.login_paths.len() {
+                return None;
+            }
+            if !self.login_paths.is_empty() {
+                parts.push(format!("login path {} is missing", missing.join(" or ")));
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("; "))
+        }
+    }
+
     /// `agent` as a reviewer running `model`, with `in_container`'s
     /// container mode when osf runs inside the factory container; `None` when
     /// `agent` never reviews.
-    fn from_agent(agent: &Agent, model: Option<&str>) -> Option<Self> {
+    fn from_agent(
+        agent: &Agent,
+        model: Option<&str>,
+        template: Option<&agents::LaunchTemplate>,
+    ) -> Option<Self> {
         let review = agent.review.as_ref()?;
         let owned = |items: &[&str]| items.iter().map(ToString::to_string).collect();
         let (family, family_error) = match agent.family_for(model) {
@@ -104,7 +182,12 @@ impl Reviewer {
             name: agent.name.to_string(),
             family,
             family_error,
-            command: owned(agent.command),
+            templated: template.is_some(),
+            command: template
+                .map_or_else(|| owned(agent.command), |template| template.command.clone()),
+            env: template
+                .map(|template| template.env.clone())
+                .unwrap_or_default(),
             read_only,
             clean_copy: review.clean_copy,
             schema_flag: review.schema_flag.map(str::to_string),
@@ -236,7 +319,9 @@ pub fn roster(root: &Path) -> Result<Vec<Reviewer>, String> {
     Ok(selection
         .reviewers
         .iter()
-        .filter_map(|agent| Reviewer::from_agent(agent, selection.model(agent)))
+        .filter_map(|agent| {
+            Reviewer::from_agent(agent, selection.model(agent), selection.launch(agent))
+        })
         .collect())
 }
 
@@ -373,7 +458,7 @@ impl RunHome {
 }
 
 /// The real home directory of the user running `osf`, when it is set.
-fn real_home() -> Option<PathBuf> {
+pub(crate) fn real_home() -> Option<PathBuf> {
     #[cfg(unix)]
     let var = "HOME";
     #[cfg(windows)]
@@ -604,7 +689,9 @@ fn resolve_program(program: &str) -> std::ffi::OsString {
 }
 
 /// `program` with `rest`, started in `workdir` with the allow-listed
-/// environment and a fresh [`RunHome`], which must outlive the child.
+/// environment and a fresh [`RunHome`], which must outlive the child. The
+/// reviewer's template environment is applied first, so the fresh home and
+/// the allow-listed variables always take precedence over it.
 fn prepare_command(
     reviewer: &Reviewer,
     program: &str,
@@ -614,23 +701,22 @@ fn prepare_command(
 ) -> Result<(Command, RunHome, Vec<String>), String> {
     let home = RunHome::create()?;
     // A key in the environment is enough to sign in, so no login file is copied where a read tool could reach it.
-    let key_in_environment = reviewer
-        .credential_env
-        .iter()
-        .any(|var| std::env::var(var).is_ok_and(|value| !value.is_empty()));
+    let key_in_environment = reviewer.credential_in_environment();
     let mut notes = if key_in_environment {
         Vec::new()
     } else {
         home.seed_login(real_home, &reviewer.login_paths)?
     };
-    if !key_in_environment && !reviewer.credential_env.is_empty() {
-        notes.push(format!(
-            "credential variable {} is empty or not set",
-            reviewer.credential_env.join(" or ")
-        ));
+    if let Some(note) = reviewer.credential_missing_note() {
+        notes.push(note);
     }
     let mut command = Command::new(resolve_program(program));
     command.args(rest).current_dir(workdir).env_clear();
+    // The template env comes first, so the fresh home below always wins:
+    // a template must never point the child at the caller's own home.
+    for (name, value) in &reviewer.env {
+        command.env(name, reviewer.fill(value));
+    }
     home.apply(&mut command);
     let read_only_env = reviewer.read_only.iter().flat_map(|mode| mode.env);
     for (name, value) in read_only_env.chain(reviewer.clean_copy.env) {
@@ -888,6 +974,7 @@ fn read_all(pipe: &mut impl std::io::Read) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn reviewer(name: &str, command: Vec<&str>) -> Reviewer {
         Reviewer {
@@ -895,6 +982,7 @@ mod tests {
             family: "test-family".to_string(),
             family_error: None,
             command: command.into_iter().map(str::to_string).collect(),
+            env: Vec::new(),
             read_only: Some(ReadOnly {
                 args: &[],
                 env: &[],
@@ -911,6 +999,7 @@ mod tests {
             credential_env: Vec::new(),
             login_paths: Vec::new(),
             review_dir: None,
+            templated: false,
         }
     }
 
@@ -927,6 +1016,100 @@ mod tests {
         );
         r.login_paths = login_paths.iter().map(ToString::to_string).collect();
         r
+    }
+
+    #[test]
+    fn missing_credentials_names_the_key_and_the_login_path() {
+        let home = crate::test_support::TempDir::new("osf-reviewers-preflight");
+        let mut r = reviewer("preflight", vec!["true"]);
+        r.credential_env = vec!["OSF_TEST_PREFLIGHT_KEY".to_string()];
+        r.login_paths = vec![".preflight/auth.json".to_string()];
+        let reason = r
+            .missing_credentials(Some(home.as_ref()))
+            .expect("no credential");
+        assert!(reason.contains("OSF_TEST_PREFLIGHT_KEY"), "{reason}");
+        assert!(reason.contains(".preflight/auth.json"), "{reason}");
+        let file = home.join(".preflight/auth.json");
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("dir creates");
+        std::fs::write(&file, "{}").expect("file writes");
+        assert_eq!(r.missing_credentials(Some(home.as_ref())), None);
+    }
+
+    #[test]
+    fn a_set_credential_variable_alone_passes_the_preflight() {
+        let _env = crate::test_support::serial();
+        std::env::set_var("OSF_TEST_PREFLIGHT_SET", "value");
+        let mut r = reviewer("preflight", vec!["true"]);
+        r.credential_env = vec!["OSF_TEST_PREFLIGHT_SET".to_string()];
+        r.login_paths = vec![".nope/auth.json".to_string()];
+        let home = crate::test_support::TempDir::new("osf-reviewers-preflight-env");
+        assert_eq!(r.missing_credentials(Some(home.as_ref())), None);
+        std::env::remove_var("OSF_TEST_PREFLIGHT_SET");
+    }
+
+    #[test]
+    fn a_templated_reviewer_is_not_judged_by_the_preflight() {
+        let mut r = reviewer("preflight", vec!["true"]);
+        r.templated = true;
+        r.credential_env = vec!["OSF_TEST_PREFLIGHT_UNSET".to_string()];
+        r.login_paths = vec![".nope/auth.json".to_string()];
+        let home = crate::test_support::TempDir::new("osf-reviewers-preflight-templated");
+        assert_eq!(r.missing_credentials(Some(home.as_ref())), None);
+    }
+
+    #[test]
+    fn an_empty_credential_variable_is_treated_as_unset() {
+        let _env = crate::test_support::serial();
+        std::env::set_var("OSF_TEST_PREFLIGHT_EMPTY", "");
+        let mut r = reviewer("preflight", vec!["true"]);
+        r.credential_env = vec!["OSF_TEST_PREFLIGHT_EMPTY".to_string()];
+        let home = crate::test_support::TempDir::new("osf-reviewers-preflight-empty");
+        assert!(r.missing_credentials(Some(home.as_ref())).is_some());
+        std::env::remove_var("OSF_TEST_PREFLIGHT_EMPTY");
+    }
+
+    #[test]
+    fn a_credential_variable_is_judged_when_the_home_is_unknown() {
+        let mut r = reviewer("preflight", vec!["true"]);
+        r.credential_env = vec!["OSF_TEST_PREFLIGHT_NOHOME".to_string()];
+        r.login_paths = vec![".nope/auth.json".to_string()];
+        let reason = r
+            .missing_credentials(None)
+            .expect("the variable is still judged");
+        assert!(reason.contains("OSF_TEST_PREFLIGHT_NOHOME"), "{reason}");
+        assert!(!reason.contains(".nope/auth.json"), "{reason}");
+    }
+
+    #[test]
+    fn login_paths_alone_are_unknown_when_the_home_is_unknown() {
+        let mut r = reviewer("preflight", vec!["true"]);
+        r.credential_env = Vec::new();
+        r.login_paths = vec![".nope/auth.json".to_string()];
+        assert_eq!(r.missing_credentials(None), None);
+    }
+
+    #[test]
+    fn one_present_login_path_of_two_passes_the_preflight() {
+        let home = crate::test_support::TempDir::new("osf-reviewers-preflight-many");
+        let mut r = reviewer("preflight", vec!["true"]);
+        r.credential_env = Vec::new();
+        r.login_paths = vec![".one/auth.json".to_string(), ".two/auth.json".to_string()];
+        let reason = r
+            .missing_credentials(Some(home.as_ref()))
+            .expect("no login file exists yet");
+        assert!(
+            reason.contains(".one/auth.json") && reason.contains(".two/auth.json"),
+            "{reason}"
+        );
+        let second = home.join(".two/auth.json");
+        std::fs::create_dir_all(second.parent().expect("parent")).expect("dir creates");
+        std::fs::write(&second, "{}").expect("file writes");
+        assert_eq!(r.missing_credentials(Some(home.as_ref())), None);
+        std::fs::remove_file(&second).expect("file removes");
+        let first = home.join(".one/auth.json");
+        std::fs::create_dir_all(first.parent().expect("parent")).expect("dir creates");
+        std::fs::write(&first, "{}").expect("file writes");
+        assert_eq!(r.missing_credentials(Some(home.as_ref())), None);
     }
 
     /// A stand-in real home holding two harnesses' logins and an unrelated file.
@@ -1193,8 +1376,116 @@ mod tests {
     }
 
     #[test]
+    fn a_reviewer_uses_its_launch_override() {
+        let agent = agents::AGENTS
+            .iter()
+            .find(|a| {
+                a.review
+                    .as_ref()
+                    .is_some_and(|r| r.read_only.is_some() || r.in_container.is_some())
+            })
+            .expect("a reviewer that can run");
+        let root = crate::test_support::TempDir::new("osf-reviewer-launch");
+        std::fs::write(
+            root.join("osf.toml"),
+            format!(
+                "[agents]\nreviewers = [\"{name}\"]\n\n[agents.launch.{name}]\ncommand = [\"my-command\", \"--review\"]\nenv = {{ A = \"B\" }}\n",
+                name = agent.name
+            ),
+        )
+        .expect("write osf.toml");
+        let roster = roster(&root).expect("roster");
+        assert_eq!(roster.len(), 1);
+        let reviewer = roster.first().expect("one reviewer");
+        assert_eq!(reviewer.command, vec!["my-command", "--review"]);
+        assert_eq!(reviewer.env, vec![("A".to_string(), "B".to_string())]);
+    }
+
+    #[test]
+    fn a_launch_env_reaches_the_child_command() {
+        let mut r = reviewer("a-reviewer", vec!["x"]);
+        r.env = vec![("A".to_string(), "B".to_string())];
+        let (command, _home, _notes) =
+            prepare_command(&r, "x", &[], Path::new("/tmp"), None).expect("prepares");
+        let mut found = false;
+        for (name, value) in command.get_envs() {
+            if name == "A" && value == Some(std::ffi::OsStr::new("B")) {
+                found = true;
+            }
+        }
+        assert!(found, "the template env reaches the child");
+    }
+
+    #[test]
+    fn a_launch_env_cannot_replace_the_fresh_home() {
+        let mut r = reviewer("a-reviewer", vec!["x"]);
+        r.env = vec![("HOME".to_string(), "/caller-home".to_string())];
+        let (command, home, _notes) =
+            prepare_command(&r, "x", &[], Path::new("/tmp"), None).expect("prepares");
+        let mut found = false;
+        for (name, value) in command.get_envs() {
+            if name == "HOME" {
+                found = value == Some(home.path.as_os_str());
+            }
+        }
+        assert!(found, "the fresh home wins over the template env");
+    }
+
+    #[test]
+    fn a_launch_env_value_sees_the_review_dir() {
+        let mut r = reviewer("a-reviewer", vec!["x"]);
+        r.review_dir = Some(PathBuf::from("/review"));
+        r.env = vec![("A".to_string(), "{review_dir}".to_string())];
+        let (command, _home, _notes) =
+            prepare_command(&r, "x", &[], Path::new("/tmp"), None).expect("prepares");
+        let mut got = None;
+        for (name, value) in command.get_envs() {
+            if name == "A" {
+                got = value.map(|v| v.to_string_lossy().into_owned());
+            }
+        }
+        assert_eq!(got.as_deref(), Some("/review"));
+    }
+
+    #[test]
+    fn a_launch_env_cannot_override_a_read_only_setting() {
+        let mut r = reviewer("a-reviewer", vec!["x"]);
+        r.read_only = Some(ReadOnly {
+            args: &[],
+            env: &[("A", "read-only")],
+        });
+        r.env = vec![("A".to_string(), "template".to_string())];
+        let (command, _home, _notes) =
+            prepare_command(&r, "x", &[], Path::new("/tmp"), None).expect("prepares");
+        let mut got = None;
+        for (name, value) in command.get_envs() {
+            if name == "A" {
+                got = value.map(|v| v.to_string_lossy().into_owned());
+            }
+        }
+        assert_eq!(got.as_deref(), Some("read-only"));
+    }
+
+    #[test]
+    fn a_launch_env_cannot_override_an_allow_listed_variable() {
+        if let Ok(path) = std::env::var("PATH") {
+            let mut r = reviewer("a-reviewer", vec!["x"]);
+            r.env = vec![("PATH".to_string(), "/bad".to_string())];
+            let (command, _home, _notes) =
+                prepare_command(&r, "x", &[], Path::new("/tmp"), None).expect("prepares");
+            let mut got = None;
+            for (name, value) in command.get_envs() {
+                if name == "PATH" {
+                    got = value.map(|v| v.to_string_lossy().into_owned());
+                }
+            }
+            assert_eq!(got.as_deref(), Some(path.as_str()));
+        }
+    }
+
+    #[test]
     fn the_codex_reviewer_runs_with_its_own_sandbox_off() {
-        let r = Reviewer::from_agent(agent("codex"), None).expect("codex reviews");
+        let r = Reviewer::from_agent(agent("codex"), None, None).expect("codex reviews");
         let args = build_args(&r, Path::new("/tmp/p"), Path::new("/tmp/s"), answer::SCHEMA);
         assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
         assert!(!args.contains(&"--sandbox".to_string()));

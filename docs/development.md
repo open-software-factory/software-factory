@@ -30,11 +30,111 @@ the main clone's `.git` by its absolute path on the host. Mounting only
 the worktree at `/workspace` breaks every git command inside the
 container, because that absolute path does not exist there.
 
-Mount the main clone's `.git` directory read-only at the same absolute
-path inside the container that it has on the host. Add this alongside
-the worktree mount at `/workspace`, in `devcontainer.json`'s `mounts` or
-on `docker run`'s own `-v`. Git then finds the path its worktree file
-already names, unchanged.
+Mount the main clone's `.git` directory read-write at the same absolute
+path inside the container that it has on the machine that created the
+worktree. A commit writes objects, refs, and this worktree's own files
+there. The worktree's `.git` file holds that path, and git reads it
+verbatim inside the container, so the mount has to satisfy it. The path
+belongs to that machine, not to the image. The container is local to the
+clone. A worktree copied to another machine needs its `.git` file
+repaired there. Add the mount alongside the worktree mount at
+`/workspace`, in `devcontainer.json`'s `mounts` or on `docker run`'s own
+`-v`. Git then finds the path its worktree file already names, unchanged.
+To protect the shared config, mount that one file, `.git/config`,
+read-only on top. The launcher in
+[One container per worktree](#one-container-per-worktree) does both.
+
+## One container per worktree
+
+Run each worktree's build, test, and git work in its own container, so
+two worktrees never share a process, a scratch folder, or a leaked
+setting. `.devcontainer/worktree-container` starts and drives one. It
+is a POSIX `sh` script that calls `docker` (or the engine named in
+`OSF_CONTAINER_ENGINE`) and `git`. It is not an osf command: osf starts
+no container in this release, and the person or orchestrator supplies it.
+
+What a container holds:
+
+| Mount | Where | Access |
+|---|---|---|
+| The worktree | `/workspace` | read-write |
+| The main clone's `.git` directory | its host path | read-write |
+| The main clone's `.git/config` file | its host path | read-only, over the line above |
+
+Nothing else comes from the host. The real home folder and every login
+folder stay out. `HOME` is the image's own home for its `dev` user, and
+goes away with the container. The name is `osf-wt-<folder>-<checksum of
+the full path>`, so two worktrees never share a container, even when
+their folders have the same name.
+
+Build the image once, then start a container and run commands in it:
+
+```sh
+docker build -t osf-devcontainer -f .devcontainer/Dockerfile .
+# or: export OSF_IMAGE=<the pinned image you pulled>
+
+W=/path/to/worktree
+.devcontainer/worktree-container start "$W"
+.devcontainer/worktree-container exec "$W" -- git status
+.devcontainer/worktree-container exec "$W" -- cargo fmt --all -- --check
+.devcontainer/worktree-container exec "$W" -- cargo clippy --workspace --all-targets -- -D warnings
+.devcontainer/worktree-container exec "$W" -- cargo test --workspace
+.devcontainer/worktree-container stop "$W"
+```
+
+Leave `"$W"` out to use the current directory's worktree. Start as many
+worktrees as you like. Each gets its own container, and they run side by
+side.
+
+Set the commit identity once per worktree, in the worktree's own scope.
+The shared config is read-only, so `--worktree` is the only scope that
+works, and the repository already enables it:
+
+```sh
+.devcontainer/worktree-container exec "$W" -- git config --worktree user.name "<builder app name>"
+.devcontainer/worktree-container exec "$W" -- git config --worktree user.email "<bot user id>+<slug>[bot]@users.noreply.github.com"
+```
+
+To push or call `gh`, set the builder's token in the same shell call.
+The script passes `GH_TOKEN` by name, so the value is in no argument and
+no file. A token from an app lasts about an hour, so pass a fresh one
+on each call rather than only at `start`:
+
+```sh
+GH_TOKEN=<token from your token tool> .devcontainer/worktree-container exec "$W" -- \
+  sh -c 'gh auth setup-git && git push https://github.com/<owner>/<repo>.git HEAD:refs/heads/<branch>'
+```
+
+Push with a full URL and a `HEAD:refs/heads/<branch>` refspec. A push
+with `-u` or a `git town` command writes branch settings to the shared
+config, and fails (see below).
+
+What is covered:
+
+- A POSIX shell with `git` and a Docker-compatible engine on Linux, macOS,
+  and Windows through WSL. The image is Linux, so the container is too.
+- The git wrapper and the forced hooks path apply, because the worktree
+  is mounted at `/workspace`.
+
+What is not covered:
+
+- A native Windows shell, and Git Bash on Windows: it rewrites the mount
+  paths. Use WSL.
+- A host user whose id is not 1000. The image's `dev` user is 1000, so
+  files in the worktree would be owned by another id.
+- Podman: the script uses only options both engines share, but no test
+  has run it there.
+- A change to the shared config. Anything that writes a branch's tracking
+  or `git town` parent, such as `git push -u`, `git branch --set-upstream-to`,
+  or `git town hack`, fails with `Device or resource busy`. Do those on
+  the host, outside the container, or avoid them. This is the point of
+  the read-only mount.
+- A hook or a script in the shared `.git/hooks` directory: it is
+  read-write. The wrapper forces the hooks path, so git does not run it,
+  but a process can still write there.
+- Network limits: the container has the engine's default network.
+- An image tag: the script defaults to `osf-devcontainer:latest` and does
+  not build or pull it.
 
 ## What the hooks check
 
@@ -177,6 +277,44 @@ Inside the development container, skip this: the container forces its own
 hooks path on every git call, so a repository's own `core.hooksPath` has no
 effect there.
 
+## Check your setup
+
+Run `osf doctor` in the repository. It is read-only. It prints one line per check:
+
+```sh
+osf doctor
+osf doctor --format json
+osf doctor --check hooks
+```
+
+It checks the osf version against `.osf/version`, that the settings load, the enabled agents and their credentials, the git hooks, and whether you are inside the factory image. It exits non-zero when a check fails.
+
+Agent binaries and pinned versions are reported as unknown until the agent version pin lands. That is deliberate, not a pass.
+
+## Read and report a work item
+
+The develop job reads one item with the 'Ready' status and writes its state and recap. Configure the GitHub Project in its own `work_tracker.toml`; the other config readers do not need to know the table:
+
+```toml
+[work_tracker]
+owner = "open-software-factory"
+project_number = 4
+# status_field = "Status"
+# skip_status = "Done"
+```
+
+The Status field needs the 'Ready' status option, plus In progress, In review, Blocked, Failed and Done. `skip_status` defaults to `Done`. Set it to an empty string to read Done items too.
+
+The dedicated file is tried first, and an `osf.toml` `[work_tracker]` table is the fallback. Once a repository has `work_tracker.toml`, remove the old table from `osf.toml`: the dedicated file wins, and a second copy only drifts.
+
+```sh
+osf work-tracker ready --limit 1 --format json
+osf work-tracker report <item> --state in-review --recap recap.md
+osf work-tracker report <item> --state blocked --cause human --recap recap.md
+```
+
+Reads use the GitHub CLI. A write needs `GH_TOKEN` or `GITHUB_TOKEN`, and it must be the builder app's token, never a person's login. Without a token, a write is refused and a read still works. The app's token must also be able to read the project. A project the app cannot see makes `ready` report unknown. Grant the app access to the board before the first job. The item id is provider-qualified. In `--format json` the id is the `provider`, `repo` and `item` fields. The report command takes `github:owner/repo#N`. The develop skill uses these commands.
+
 ## Lint a file right after your agent writes it
 
 `osf hook post-tool` runs the hook checkpoint on one file, right after a
@@ -202,10 +340,18 @@ Add this entry to your coding agent's settings file, alongside `Stop` and
 
 ## Review at pre-push and the pull request
 
-A moon task named `review` runs `osf review run` at pre-push. It prints
-the verdict, and the push always continues. Pre-push runs inside your
-own workspace, so you could change its result there. The real gate is a
-separate job.
+A moon task named `review` runs `osf review run` at pre-push. It reads the
+work item body from `.osf/out/work-item.txt`, which the caller writes before
+the push, or from `OSF_WORK_ITEM` when that file is missing. A person pushing
+by hand supplies one of the two: without it the spec-and-acceptance lens
+cannot run, and the review stops the push. A kept
+must-fix or should-fix finding stops the push, so the builder fixes it before
+it opens the pull request. Past `[review] in_sandbox_rounds` failed rounds the
+push proceeds with the findings recorded. A review that could not run stops
+the push too, until `[review] could_not_run_rounds` names the limit: a
+verification that did not happen is not a pass.
+Pre-push runs inside your own workspace, so you could change its result
+there. It is not the merge gate; the separate job is.
 
 GitHub always reads a `pull_request_target` workflow from the default
 branch. That is why `.github/workflows/review.yml` is the real gate, and
@@ -215,21 +361,17 @@ the reusable workflow `.github/workflows/review-check.yml`, which holds
 every job below. See [Calling the review check from another
 workflow](#calling-the-review-check-from-another-workflow).
 
-The workflow has one job for each step. A `build` job builds the `osf`
-tool from the trusted commit of the workflow itself, with no secrets. The
-pull request's base commit is used only as what the reviewers diff against.
-Each reviewer then runs
-in its own job: `review codex`, `review claude` and `review opencode`.
-All three reviewer jobs run `osf` in the container.
-A reviewer job gets only its own provider's key. Its network list holds
-only its own provider host and the hosts it needs to run. It saves what
-the reviewer did as an artifact, with `osf review run --reviewer <name>
---out <file>`. The last job, named `review`, downloads every saved
-file and runs `osf review reduce <files>`. It checks the findings,
-decides, and posts. It alone mints the verifier app's token. The `build`
-job holds a read-only token, which it uses to find the work item. A
-reviewer whose job left no file counts as could-not-run, and
-could-not-run never passes.
+The workflow has two jobs. A `build` job builds the `osf` tool from the
+trusted commit of the workflow itself, with no secrets. The pull
+request's base commit is used only as what the reviewers diff against.
+The one `review` job runs `osf review run` over every configured
+reviewer, inside the container. It holds the repository-level
+`OSF_REVIEW_*` credentials, and passes into each reviewer container only
+that reviewer's provider variable. Its network list holds every
+configured provider's host. It checks the findings, decides, and posts.
+It alone mints the verifier app's token. The `build` job holds a
+read-only token, which it uses to find the work item. A reviewer that
+left no answer counts as could-not-run, and could-not-run never passes.
 
 ### Why a reviewer could not run
 
@@ -300,10 +442,9 @@ exited with code 0 and printed an invalid answer, or a command that never
 started. The journal, the summary and the posted review do not carry the
 tail, and the step log never prints it. Download the artifact to read it.
 
-A reviewer job turns red when it made attempts and none answered. It still
-writes its `--out` file and uploads it first. A reviewer that is off under
-`--if-enabled`, or left out for the builder's family, does not fail. The
-last job runs even after a red reviewer job and decides by quorum.
+The one review job turns red when it made attempts and none answered. A
+reviewer that is off under `--if-enabled`, or left out for the builder's
+family, does not fail. The job decides by quorum.
 
 A reviewer runs in a fresh home that `osf` removes whole when the run ends,
 whether the reviewer answered, failed, timed out or never started. If the
@@ -312,11 +453,11 @@ only each reviewer's saved answers, never a home.
 
 Each reviewer asks for two rounds for each lens. A reviewer that answered
 also runs one more round, the critical round, and saves it marked as
-critical. A reviewer job cannot know whether another family answered. So
-`osf review reduce` counts a family's critical round only when exactly one
-family answered. This is the interim policy of decision 0016. In every
-other case, `osf review reduce` ignores the critical rounds. The cost is one
-more round for each reviewer for each lens.
+critical. The one review job knows which families answered. So it counts a
+family's critical round only when exactly one family answered. This is the
+interim policy of decision 0016. In every other case, it ignores the
+critical rounds. The cost is one more round for each reviewer for each
+lens.
 
 A reviewer runs its selected lenses on a fixed pool of threads. It starts
 a lens when a thread is free, up to the configured number at once. Each
@@ -330,11 +471,15 @@ time left as could-not-run, and the reason names the limit. `osf` stops a
 lens that goes past that limit and records it as could-not-run, and the
 reason names `timeout_seconds`. `total_timeout_seconds` is the most the
 whole reviewer run may take, counted from the first lens start, and its
-default is 2700 seconds. When it runs out, `osf` stops every running lens
+default is 1800 seconds. When it runs out, `osf` stops every running lens
 and records every waiting lens as could-not-run, and the reason names
 `total_timeout_seconds`. `osf` refuses a `timeout_seconds` or
 `total_timeout_seconds` above 86400 seconds (24 hours) and names the
-setting. `osf` checks the cost ceiling before it starts each lens. No
+setting. `in_sandbox_rounds` is how many failed finding rounds a push may
+spend before it proceeds with the findings recorded, and its default is 3.
+`could_not_run_rounds` is how many could-not-run rounds it may spend before
+it stops with a message, and its default is 3; that limit never becomes a
+pass. `osf` checks the cost ceiling before it starts each lens. No
 reviewer reports spend yet, so only a ceiling of 0 stops lenses today. A
 failure on one lens, including a provider rate limit, does not stop the
 other lenses. A panic in one lens is recorded as could-not-run for that
@@ -346,12 +491,14 @@ does not matter.
 [review]
 concurrency = 8
 timeout_seconds = 1800
-total_timeout_seconds = 2700
+total_timeout_seconds = 1800
+in_sandbox_rounds = 3
+could_not_run_rounds = 3
 ```
 
 `osf review reduce` treats every saved file as input to check. It checks
 each answer again against the schema and the lens, the same way the
-reviewer job does. The lens name must match. Every criterion needs a
+one review job does. The lens name must match. Every criterion needs a
 score, and each score must be between 0 and 1. A file counts only for
 the reviewer its file name gives, and no two files may carry one name. A
 file that fails a check is could-not-run for that reviewer. The reducer
@@ -403,7 +550,7 @@ takes the first: the `Issue:` line wins, and otherwise the first closing
 keyword does.
 It reads that issue from this repository through the code host's API. It
 saves the issue's text, or the reason there is none, as the `work-item`
-artifact, and each reviewer job receives that file read-only. The saved work
+artifact, and the one review job receives that file read-only. The saved work
 item records the issue number and the pull request's head commit. A reviewer
 refuses a saved work item that does not match its own pull request text and
 commit, and reports the reason. The issue's text is untrusted, like the pull
@@ -443,47 +590,45 @@ review, with a comment on each finding's own line. A must-fix finding
 fails the job. A review that could not run fails the job too, and every
 other outcome passes.
 
-A same-repository pull request's jobs read their secrets and variables
-through a GitHub environment named `review`. A repository admin must
-create it. Set up this short list, then the check is live.
+A same-repository pull request's one review job reads the
+repository-level `OSF_REVIEW_*` secrets and variables. Set up this short
+list, then the check is live.
 
 ### The review check is advisory
 
-The review check posts its result as a check run and as a review. It is
-not a required check, and no branch protection or ruleset names it. It
-becomes a required check when the key proxy and the network split land.
-[open-software-factory/software-factory#208 (the key proxy and network split)](https://github.com/open-software-factory/software-factory/issues/208)
-holds the target. Until then, a person reads its result and decides.
+The review check posts its result as a check run and as a review under
+the verifier app. It becomes a required check once the rebuilt workflow
+is verified: one review job, one check. Until then, no branch protection
+or ruleset requires it. A pull request cannot merge while a must-fix
+finding is open, or while a reviewer answered could-not-run, once it is
+required.
 
 ### Required setup
 
-- The verifier app. Set `vars.VERIFIER_APP_ID` and
-  `secrets.VERIFIER_APP_PRIVATE_KEY` in the `review` environment. The
-  job mints a short-lived token from this app, to post the review.
-- The `review` environment itself, holding at least two of these keys:
-  `secrets.OPENAI_API_KEY`, `secrets.CLAUDE_CODE_OAUTH_TOKEN` and
-  `secrets.OPENROUTER_API_KEY`. Each key belongs to one reviewer job, and
-  that job passes into its container the one variable that its agent's
-  `credential_env` entry names. The codex job gives `secrets.OPENAI_API_KEY`
-  to codex as `CODEX_API_KEY`. `osf` itself reads a key only to remove its
-  value from answers.
-- Leave the `review` job out of branch protection and every ruleset for
-  now. Require every conversation resolved, so a person still looks at
-  each finding.
+- The verifier app at repository level: `OSF_REVIEW_VERIFIER_APP_ID` and
+  `OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY`. The one review job mints a
+  short-lived token from this app, to post the review.
+- The repository-level reviewer credentials: `OSF_REVIEW_OPENAI_API_KEY`,
+  `OSF_REVIEW_CLAUDE_CODE_OAUTH_TOKEN`, `OSF_REVIEW_OPENCODE_API_KEY`,
+  `OSF_REVIEW_DEEPSEEK_API_KEY` and `OSF_REVIEW_CODEX_AUTH_JSON`. One
+  review job runs `osf review run` over every configured reviewer. Each
+  reviewer container receives only the one variable its agent's
+  `credential_env` entry names. `osf` itself reads a key only to remove
+  its value from answers.
+- Make the one review job a required check once the rebuilt workflow is
+  verified. Require every conversation resolved, so a person still looks
+  at each finding.
 
-A fork's pull request runs a separate job, also named `review`. It
-fails on purpose, with one line explaining why, unless the repository
-variable `OSF_REVIEW_FORKS` is `true` and the `fork-review` environment
-is also set up. When both are set, the same jobs run, and the reviewer
-jobs and the last job use the `fork-review` environment. This is why: GitHub creates a missing environment on
-demand, with no protection at all. Without this off switch, a fork's
-pull request could run with the model keys before anyone set up
-`fork-review` at all. The recommendations below keep it off.
+A fork's pull request is reviewed only when the repository variable
+`OSF_REVIEW_FORKS` is `true`. The one review job then uses the same
+repository-level credentials. The default is off, and the
+recommendations below keep it off. A fork's pull request otherwise
+fails with one line explaining why.
 
 ### Recommended
 
-- Limit the `review` environment's deployment branches to `main` only.
-  This stops a pull request branch from widening its own review.
+- Limit the repository-level reviewer credentials to the `main` branch
+  ruleset. This stops a pull request branch from widening its own review.
 - Use a dedicated key for each reviewer, separate from any other use.
   Give each one a low monthly spending cap on the provider's own site.
   A leaked or misbehaving key then costs little to replace, and its
@@ -493,11 +638,7 @@ pull request could run with the model keys before anyone set up
   review job only ever reads variables.
 - Keep fork review off. It is off by default, and only the repository
   variable `OSF_REVIEW_FORKS` set to `true` turns it on. Leave that
-  variable unset until the review check is a required check. To turn it on
-  later, create a `fork-review` environment, with its own copy of the
-  required settings above, its deployment branches also limited to
-  `main`, and required reviewers. A fork's pull request then waits
-  there until a maintainer approves the run.
+  variable unset until the review check is a required check.
 
 ### The container image
 
@@ -518,13 +659,13 @@ Each step that runs `osf` in a container goes through `docker run` against
 that image. Each docker run gets its own fresh, disposable container. The
 `build` job mounts the pinned osf checkout, `osf-src`, read-only, and
 `cargo build` writes its own output to a separate `build-out` folder. It uploads the `osf` binary as an artifact, and every later
-job downloads that one binary. A reviewer job, and the last job, mount
+job downloads that one binary. The one review job mounts
 `base` and `pr` read-only. The pull request's tree is
 only ever data. A third mount,
 `out`, holds the saved reviewer file, the SARIF file, and the review's
-own journal and state, written through `OSF_STATE_DIR`. A reviewer job
-passes only its own provider's key. The last job
-passes only the verifier's token.
+own journal and state, written through `OSF_STATE_DIR`. The one review job passes into each
+reviewer container only that reviewer's provider variable, and holds the
+verifier's token for the result.
 
 ### Outbound network access
 
@@ -535,12 +676,10 @@ hosts that job needs. The `build` job names four GitHub hosts:
 `objects.githubusercontent.com`. It names `ghcr.io` and
 `pkg-containers.githubusercontent.com` for the container registry. It
 names `index.crates.io`, `static.crates.io` and `crates.io`
-for the crates.io registry. A reviewer job names GitHub and the
-container registry, and also `api.openai.com` for codex,
-`api.anthropic.com` for claude and `openrouter.ai` for opencode.
-opencode also reads its model catalogue from `models.opencode.ai`, so
-that host is on its list. The last job names GitHub and the container
-registry.
+for the crates.io registry. The one review job names GitHub and the container registry, and every
+configured provider's host. The current list holds `api.openai.com`,
+`api.anthropic.com`, `openrouter.ai`, `opencode.ai`, `api.opencode.ai` and
+`models.opencode.ai`; an enabled agent adds its provider's host.
 
 This step-security/harden-runner action needs sudo access on the
 runner's own virtual machine to enforce that policy. A job-level
@@ -561,18 +700,19 @@ repository's `osf.toml` selects from that list under `[agents]`:
 [agents]
 enabled = ["dsh", "omp", "opencode", "codex", "claude"]
 builder = "dsh"
-reviewers = ["codex", "claude", "opencode"]
+reviewers = ["claude", "opencode"]
 
 [agents.models]
 claude = "claude-sonnet-5"
-opencode = "openrouter/qwen/qwen3-coder-next"
+opencode = "opencode/glm-5.3-flash-free"
 ```
 
 `enabled` defaults to every agent in the list, `builder` to dsh, and
 `reviewers` to none. A name the list does not hold is an error. So is a
 builder or reviewer that is not enabled. A reviewer needs its own tool
-installed and logged in inside the development container, the same as it
-would on a person's own machine. Run `osf agents list` to see every
+installed inside the development container, and the credential its
+`credential_env` entry names, the same as it would on a person's own
+machine. Run `osf agents list` to see every
 agent, with what `osf.toml` selects.
 
 Decision 0016 prefers a reviewer's family to differ from the builder's own
@@ -583,8 +723,10 @@ family.
 | `codex` | openai | its own default | `CODEX_API_KEY`, the variable `codex exec` reads | `--sandbox read-only` outside the container, and `--dangerously-bypass-approvals-and-sandbox` inside it; both from `codex exec --help` |
 | `dsh` | deepseek | its own default | `DEEPSEEK_API_KEY` | none: `dsh --help` documents no read-only mode, so it cannot review |
 | `claude` | anthropic | `claude-sonnet-5` | `CLAUDE_CODE_OAUTH_TOKEN` | `--restricted`, `--tools Read,Grep,Glob`, `--add-dir` for the diff folder and `--permission-prompts none`, from `claude --help` |
-| `opencode` | qwen, from its model | `openrouter/qwen/qwen3-coder-next` | `OPENROUTER_API_KEY` | the `OPENCODE_PERMISSION` setting, with bash denied, from the opencode CLI docs |
+| `opencode` | z-ai, from its model | `opencode/glm-5.3-flash-free` | the free opencode provider, with no OpenRouter credits | the `OPENCODE_PERMISSION` setting, with bash denied, from the opencode CLI docs |
 | `omp` | from its model | none: it takes no model flag | its own login | `--tools read,grep,glob`, from `omp --help` |
+
+This repository selects `claude` and `opencode`. `codex` stays enabled but is not a reviewer until its OpenAI key has quota.
 
 A reviewer runs in a read-only mode, and codex inside the review
 container is the one exception: its own sandbox is off there and
@@ -636,7 +778,7 @@ could-not-run, and tries the next one. The review as a whole never
 stalls on one missing key.
 
 `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude setup-token`, run once
-against the owner's own Claude subscription. Claude Code reads it the
+against the adopter's own Claude subscription. Claude Code reads it the
 same way it would outside `osf`, and talks to Anthropic directly.
 
 DeepSeek Harness needs one adjustment the other agents do not need. Its
@@ -651,6 +793,28 @@ To write each enabled agent's stop and prompt hook settings, run
 `osf hooks install --agents --root <dir>`. It writes one settings file
 per enabled agent under `<dir>`, from the same list, and replaces a file
 already there.
+
+### Change a reviewer's launch command
+
+`[agents.launch.<name>]` replaces the agent's command and adds environment for a run:
+
+```toml
+# One entry per agent, keyed by a name from `osf agents list`.
+[agents.launch."example-agent"]
+command = ["example-agent", "exec", "-"]
+env = { EXAMPLE_HOME = "/opt/example" }
+```
+
+Replace `example-agent` with a name from `osf agents list`.
+
+The name must be in the one agent list and enabled, and the command must not be empty. The program token must not be blank. The command must keep the agent's output and schema contract, because the review reads the answer and validates it. The environment is for non-secret settings. A known provider credential variable is refused in any letter case. Credentials are passed in the environment, never committed in `osf.toml`. The reviewer flags, read-only mode, schema flag and model flag still come from the agent's entry in `crates/osf/src/agents.rs`. The agent's credential still comes from its `credential_env` entry. The override is data, so an adopter can change the command without forking osf.
+
+Only a reviewer run uses the override today. The builder platform and the effective command in `osf agents list` follow.
+
+The launch table must come from trusted content. `osf review run` reads it from `--config-root`, which must point at the base branch, not the change under review.
+
+This slice changes an existing agent's command. Adding a new agent still needs an entry in the agent list.
+
 ### The builder's own family is left out
 
 A reviewer from the same family as the change's own builder is not an
@@ -686,7 +850,7 @@ Without the evidence the reviewer is not counted, and the lens is
 could-not-run. When no reviewer of another family is configured, the
 summary says so, and the reviewer counts. `osf review run` tries the
 reviewers of other families first, in the configured order, and starts the
-builder's family only afterwards. A single reviewer job (`--reviewer`)
+builder's family only afterwards. A single reviewer run (`--reviewer`)
 starts a reviewer of the builder's family only when the roster holds no
 reviewer of another family; otherwise `osf review reduce` finds that
 reviewer's run empty and does not count it.
@@ -766,20 +930,19 @@ can break parsing.
 
 ### Run one reviewer, then decide
 
-`osf review run` with no `--reviewer` runs every reviewer in turn and
-decides, in one process. The pull request job splits the same work in
-two. `osf review run --reviewer <name> --out <file>` runs one reviewer
-and saves what it did. `osf review reduce <files...>` takes the saved
-files, checks the findings against the files, journals, and decides. Both
-reach the same decision. Pass `--pull-request <file>`, a JSON file with
+`osf review run` runs every configured reviewer in turn and decides, in
+one process. The one review job runs that command. `osf review run
+--reviewer <name> --out <file>` runs one reviewer and saves what it did,
+for debugging. `osf review reduce <files...>` takes the saved files,
+checks the findings against the files, journals, and decides. Pass `--pull-request <file>`, a JSON file with
 the `number`, `title` and `body`, to put the pull request in the prompt.
 
 ## Calling the review check from another workflow
 
 The review check is a reusable workflow, `.github/workflows/review-check.yml`
 in this repository. osf's own `review.yml` calls it, and so does a caller in
-any other repository. Both run the same jobs, so osf tests what an adopter
-runs.
+any other repository. Both run the same one review job, so osf tests what an
+adopter runs.
 
 ### The caller
 
@@ -804,12 +967,12 @@ jobs:
     uses: <owner>/<repo>/.github/workflows/review-check.yml@<40-character SHA>
     with:
       osf-ref: <the same 40-character SHA>
-      verifier-app-id: ${{ vars.VERIFIER_APP_ID }}
+      verifier-app-id: ${{ vars.OSF_REVIEW_VERIFIER_APP_ID }}
     secrets:
-      VERIFIER_APP_PRIVATE_KEY: ${{ secrets.VERIFIER_APP_PRIVATE_KEY }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY: ${{ secrets.OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY }}
+      OSF_REVIEW_OPENAI_API_KEY: ${{ secrets.OSF_REVIEW_OPENAI_API_KEY }}
+      OSF_REVIEW_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.OSF_REVIEW_CLAUDE_CODE_OAUTH_TOKEN }}
+      OSF_REVIEW_OPENCODE_API_KEY: ${{ secrets.OSF_REVIEW_OPENCODE_API_KEY }}
 ```
 
 Map each secret by name, as above, and leave out the key of a reviewer that
@@ -821,7 +984,7 @@ calls a shared workflow for its watched repositories. osf's own caller uses it.
 
 Two references pin the check, and both name the same commit. The `@<SHA>` after
 the file name pins the jobs. The `osf-ref` input pins the `osf` that the `build`
-job compiles and that the reviewer jobs later run next to their keys. A moving
+job compiles and that the one review job later runs next to its keys. A moving
 reference, such as a branch name, is refused for `osf-ref`. The `build` job also
 compares `osf-ref` and `osf-repository` with the workflow's own commit and
 repository, which GitHub reports as `job.workflow_sha` and
@@ -852,26 +1015,27 @@ Left out on purpose:
   codex version it carries, so a caller cannot choose what runs beside the keys.
   An osf release moves it.
 - The environment names. The jobs that hold a key use `review`, or
-  `fork-review` for a fork. A caller cannot name another environment.
+  the repository-level settings. A caller cannot name another repository's settings.
 - The reviewer list. `[agents]` in the watched repository's `osf.toml` on its
   base branch chooses reviewers, and `osf review run --if-enabled` reads it.
 - The repository under review. It is the repository of the calling workflow.
 
 ### Secrets
 
-The workflow declares its keys as `workflow_call` secrets. GitHub gives a called
-workflow a secret only when the caller passes it. A key that exists only in the
-caller's environment and is not passed becomes an empty string, and the run shows
-no error. A caller therefore passes each secret by name, or writes `secrets: inherit`
-within one organization. GitHub accepts a secret passed by name even when it exists only in the
-environment.
+The one review job reads its keys from the repository-level `OSF_REVIEW_*`
+secrets and variables. A caller passes nothing: the job reads its own
+repository's settings. An empty reviewer key still lets that reviewer run;
+it cannot sign in, so `osf review run` records a note that names the empty
+variable, and the aggregate verdict follows the quorum policy.
 
 | Secret | Required | Read by |
 | --- | --- | --- |
-| `VERIFIER_APP_PRIVATE_KEY` | yes | The last job, which mints the verifier token. |
-| `OPENAI_API_KEY` | no | The codex reviewer job. |
-| `CLAUDE_CODE_OAUTH_TOKEN` | no | The claude reviewer job. |
-| `OPENROUTER_API_KEY` | no | The opencode reviewer job. |
+| `OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY` | yes | The one review job, which mints the verifier token. |
+| `OSF_REVIEW_OPENAI_API_KEY` | no | The codex reviewer container. |
+| `OSF_REVIEW_CLAUDE_CODE_OAUTH_TOKEN` | no | The claude reviewer container. |
+| `OSF_REVIEW_OPENCODE_API_KEY` | no | The opencode reviewer container. |
+| `OSF_REVIEW_DEEPSEEK_API_KEY` | no | The DeepSeek Harness reviewer container. |
+| `OSF_REVIEW_CODEX_AUTH_JSON` | no | The codex reviewer container, for subscription auth. |
 
 A reviewer key is not required, because a repository can leave a reviewer out of
 `[agents]`. A reviewer that is selected and has an empty key still runs. It
@@ -880,8 +1044,8 @@ variable. That reviewer's attempts and job fail, and the aggregate verdict
 follows the existing quorum policy, so the other reviewers can still reach
 quorum and approve.
 
-The jobs that read a key still name the `review` environment, or `fork-review`
-for a fork, so the environment's protection and its limit to the `main` branch
+The one review job reads the repository-level settings directly, so the
+repository's ruleset and its limit to the `main` branch
 still apply. [Required setup](#required-setup) lists what the `review`
 environment holds.
 
@@ -1136,9 +1300,17 @@ result.
 ## Builder tools
 
 One image serves both the builder and the reviewer role. Besides the
-coding agents above, it installs `cargo`, `rustfmt`, `clippy`, `osf`,
-`moon`, Node, `pnpm`, `git-town`, `gh`, `git`, `actionlint`, `uv`, and
-`bun`.
+coding agents above, it installs `cargo`, `rustfmt`, `clippy`, `kache`,
+`osf`, `moon`, Node, `pnpm`, `git-town`, `gh`, `git`, `actionlint`, `uv`,
+and `bun`.
+
+`kache` is the Rust compiler cache. Cargo uses it as its `rustc-wrapper`
+in the container, so compiler outputs are stored once and restored in
+every worktree instead of being rebuilt in each one. The cache lives in
+the developer user's home, and every worktree in the same container
+shares it. `KACHE_DISABLED=1` bypasses it for one command. The wrapper
+changes nothing about how Cargo is run: `cargo build`, `cargo test` and
+`cargo clippy` work as usual.
 
 [SkillSpector and SkillEvaluator](https://github.com/NVIDIA/skillspector)
 are two NVIDIA tools that check an agent skill, the first for safety and

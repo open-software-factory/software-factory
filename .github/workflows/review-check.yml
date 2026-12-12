@@ -22,15 +22,12 @@ name: review check
 # host plus the hosts it needs to run. The last job collects the saved
 # answers, decides, and posts: it alone mints the verifier app's token.
 #
-# The reviewer keys and the verifier app's private key are `workflow_call`
-# secrets, because GitHub resolves a secret in a called workflow only when the
-# caller passes it, and an environment secret the caller does not pass becomes an
-# empty string with no error. They still live as environment secrets of the
-# `review` environment in the repository that holds the calling workflow, and
-# the jobs that read them still name that environment, so its limit to the main
-# branch still applies. A caller passes them by name, or with `secrets: inherit`.
-# A reviewer key is not required, because a reviewer can be disabled; a
-# reviewer whose key is empty runs, cannot sign in, and counts as could-not-run.
+# The reviewer keys and the verifier app's private key are repository-level
+# `OSF_REVIEW_*` secrets in the repository that holds the calling workflow. A
+# caller passes them with `secrets: inherit`, or maps each one by its
+# `OSF_REVIEW_` name. A reviewer key is not required, because a reviewer can be
+# disabled; a reviewer whose key is empty runs, cannot sign in, and counts as
+# could-not-run.
 #
 # This check is advisory. It posts a check run and a review, and no branch
 # protection or ruleset requires it. It becomes a required check when the key
@@ -59,22 +56,22 @@ on:
         type: string
         required: true
       allow-forks:
-        description: Review a fork's pull request too, once a maintainer approves the fork-review environment.
+        description: Review a fork's pull request too, when the caller enables it.
         type: boolean
         required: false
         default: false
     secrets:
-      VERIFIER_APP_PRIVATE_KEY:
+      OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY:
         description: The private key of the verifier app. Only the last job reads it.
         required: true
-      OPENAI_API_KEY:
-        description: The key of the codex reviewer. Leave it out when codex is not a selected reviewer.
+      OSF_REVIEW_OPENAI_API_KEY:
+        description: The key of the codex reviewer. Unused while codex is disabled; leave it out when codex is not a selected reviewer.
         required: false
-      CLAUDE_CODE_OAUTH_TOKEN:
+      OSF_REVIEW_CLAUDE_CODE_OAUTH_TOKEN:
         description: The key of the claude reviewer. Leave it out when claude is not a selected reviewer.
         required: false
-      OPENROUTER_API_KEY:
-        description: The key of the opencode reviewer. Leave it out when opencode is not a selected reviewer.
+      OSF_REVIEW_OPENCODE_API_KEY:
+        description: The opencode provider key for the opencode reviewer. Leave it out when opencode is not a selected reviewer.
         required: false
 
 permissions:
@@ -87,7 +84,7 @@ env:
   # the build log of the "devcontainer image" workflow run for the commit you
   # want, and have the change reviewed like any workflow change. This image
   # was built from commit e40b471d55747c7ab88a2ea92e3e080c51631317.
-  REVIEW_IMAGE: ghcr.io/open-software-factory/devcontainer@sha256:d2f538092f64a75d49b2e31d03ee5d9b3aadbeab61e47690326e5f9cb8864d09
+  REVIEW_IMAGE: ghcr.io/open-software-factory/devcontainer@sha256:bb1d03e038d6c6290d9ab3cd5f82fe44276938cde4ddd3137bc56b01405ebd68
   # The version of codex the review image carries, which the codex job checks.
   CODEX_VERSION: "0.161.0"
 
@@ -115,7 +112,7 @@ jobs:
       # directly on the runner (no job-level container), so this actually
       # covers every step's own network calls, including from docker run.
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -196,7 +193,7 @@ jobs:
           cargo build --release --bin osf
 
       - name: Keep the built osf for the reviewer jobs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: osf-binary
           path: build-out/target/release/osf
@@ -226,7 +223,7 @@ jobs:
             --out /work-item/work-item.json
 
       - name: Keep the work item for the reviewer jobs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: work-item
           path: work-item/work-item.json
@@ -235,18 +232,19 @@ jobs:
   review-codex:
     name: review codex
     needs: build
-    if: github.event.pull_request.head.repo.full_name == github.repository || inputs.allow-forks
+    # Disabled until the OpenAI key has quota again. The osf.toml reviewer list
+    # no longer selects it.
+    if: false && (github.event.pull_request.head.repo.full_name == github.repository || inputs.allow-forks)
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     # The environment holds this reviewer's key. Only main can deploy to
     # `review`, and a maintainer approves `fork-review`, so a branch cannot
     # widen what a review run can see.
-    environment: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'review' || 'fork-review' }}
     permissions:
       contents: read
       packages: read
     steps:
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -288,7 +286,7 @@ jobs:
         run: git -C pr fetch --quiet ${{ github.workspace }}/base ${{ github.event.pull_request.base.sha }}
 
       - name: Fetch the osf that the build job made
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: osf-binary
           path: bin
@@ -302,7 +300,7 @@ jobs:
           printf '[safe]\n\tdirectory = /pr\n\tdirectory = /base\n' > out/gitconfig
 
       - name: Fetch the work item that the build job saved
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: work-item
           path: work-item
@@ -319,7 +317,7 @@ jobs:
       - name: Run this reviewer, reading the pull request's tree as data
         env:
           # `codex exec` signs in with CODEX_API_KEY; it does not read OPENAI_API_KEY.
-          CODEX_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          CODEX_API_KEY: ${{ secrets.OSF_REVIEW_OPENAI_API_KEY }}
         run: >-
           docker run --rm
           -v "${{ github.workspace }}/bin:/osf-bin:ro"
@@ -346,7 +344,7 @@ jobs:
 
       - name: Keep this reviewer's saved answers
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: review-run-codex
           path: out/codex.json
@@ -358,13 +356,12 @@ jobs:
     needs: build
     if: github.event.pull_request.head.repo.full_name == github.repository || inputs.allow-forks
     runs-on: ${{ fromJSON(inputs.runs-on) }}
-    environment: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'review' || 'fork-review' }}
     permissions:
       contents: read
       packages: read
     steps:
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -405,7 +402,7 @@ jobs:
         run: git -C pr fetch --quiet ${{ github.workspace }}/base ${{ github.event.pull_request.base.sha }}
 
       - name: Fetch the osf that the build job made
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: osf-binary
           path: bin
@@ -419,14 +416,14 @@ jobs:
           printf '[safe]\n\tdirectory = /pr\n\tdirectory = /base\n' > out/gitconfig
 
       - name: Fetch the work item that the build job saved
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: work-item
           path: work-item
 
       - name: Run this reviewer, reading the pull request's tree as data
         env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.OSF_REVIEW_CLAUDE_CODE_OAUTH_TOKEN }}
         run: >-
           docker run --rm
           -v "${{ github.workspace }}/bin:/osf-bin:ro"
@@ -453,7 +450,7 @@ jobs:
 
       - name: Keep this reviewer's saved answers
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: review-run-claude
           path: out/claude.json
@@ -465,14 +462,13 @@ jobs:
     needs: build
     if: github.event.pull_request.head.repo.full_name == github.repository || inputs.allow-forks
     runs-on: ${{ fromJSON(inputs.runs-on) }}
-    environment: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'review' || 'fork-review' }}
     permissions:
       contents: read
       packages: read
     steps:
       # opencode reads its model catalogue from models.opencode.ai at start.
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -483,6 +479,8 @@ jobs:
             ghcr.io:443
             pkg-containers.githubusercontent.com:443
             openrouter.ai:443
+            opencode.ai:443
+            api.opencode.ai:443
             models.opencode.ai:443
 
       - name: Require the Linux runner with Docker this workflow assumes
@@ -514,7 +512,7 @@ jobs:
         run: git -C pr fetch --quiet ${{ github.workspace }}/base ${{ github.event.pull_request.base.sha }}
 
       - name: Fetch the osf that the build job made
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: osf-binary
           path: bin
@@ -528,14 +526,14 @@ jobs:
           printf '[safe]\n\tdirectory = /pr\n\tdirectory = /base\n' > out/gitconfig
 
       - name: Fetch the work item that the build job saved
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: work-item
           path: work-item
 
       - name: Run this reviewer, reading the pull request's tree as data
         env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OSF_REVIEW_OPENCODE_API_KEY }}
         run: >-
           docker run --rm
           -v "${{ github.workspace }}/bin:/osf-bin:ro"
@@ -545,7 +543,7 @@ jobs:
           -v "${{ github.workspace }}/out:/out"
           -v "${{ github.workspace }}/out/gitconfig:/home/dev/.gitconfig:ro"
           -w /pr
-          -e OPENROUTER_API_KEY
+          -e OPENCODE_API_KEY
           ${{ env.REVIEW_IMAGE }}
           /osf-bin/osf review run
           --reviewer opencode
@@ -562,7 +560,7 @@ jobs:
 
       - name: Keep this reviewer's saved answers
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: review-run-opencode
           path: out/opencode.json
@@ -579,13 +577,12 @@ jobs:
     needs: [build, review-codex, review-claude, review-opencode]
     if: ${{ always() && needs.build.result == 'success' && (github.event.pull_request.head.repo.full_name == github.repository || inputs.allow-forks) }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
-    environment: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'review' || 'fork-review' }}
     permissions:
       contents: read
       packages: read
     steps:
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -625,13 +622,13 @@ jobs:
         run: git -C pr fetch --quiet ${{ github.workspace }}/base ${{ github.event.pull_request.base.sha }}
 
       - name: Fetch the osf that the build job made
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: osf-binary
           path: bin
 
       - name: Fetch every reviewer's saved answers
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: review-run-*
           path: out/runs
@@ -649,7 +646,7 @@ jobs:
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           app-id: ${{ inputs.verifier-app-id }}
-          private-key: ${{ secrets.VERIFIER_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY }}
           permission-pull-requests: write
           permission-contents: read
 
@@ -682,7 +679,7 @@ jobs:
 
       - name: Keep the review findings
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: review-findings
           path: out/review.sarif
@@ -704,7 +701,7 @@ jobs:
       # Blocks this job's own outbound network access; there is nothing
       # this job needs to reach, so every endpoint stays blocked.
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: block
 
