@@ -1,8 +1,8 @@
-# 0018: Hook enforcement and the pinned osf
+# 0018: Hook enforcement and which osf a check uses
 
 Status: accepted
 
-Date: 2026-09-26
+Date: 2026-09-26, amended 2026-10-29 and 2026-11-06: the reusable review workflow's opencode secret was renamed on 2026-10-29, and `--warn-only` is removed outright with the CLI version moving to 0.2.0 on 2026-11-06.
 
 ## Context
 
@@ -103,6 +103,10 @@ A repository states its osf version in `.osf/version`: a release number for an a
 Locally, osf builds and runs from the branch under review, so a change to a checkpoint's own flags is tested on itself. The extra job in continuous integration builds and runs that same branch copy. The authority run in continuous integration builds and runs osf from the base branch instead. A branch cannot weaken a check and then pass that weakened check's own verdict.
 
 A flag rename lands in two steps. A build first accepts both the old and the new flag. Only a later build drops the old one. A hook running an older pinned osf then still calls a flag that build understands.
+
+Amended 2026-10-29: the reusable review workflow reads its opencode key from `OSF_REVIEW_OPENCODE_API_KEY` and passes it to the job as `OPENCODE_API_KEY`. The old `OPENROUTER_API_KEY` name is not kept, and a caller updates the mapping with the pin bump.
+
+Amended 2026-11-06, on the owner's decision: `--warn-only` is removed outright. No caller uses it, so the one-step removal is safe, and the CLI version moves to 0.2.0 to mark the break.
 
 ### A pull request that weakens a check
 
