@@ -97,6 +97,7 @@ fn fake_reviewer(vars: &[(&str, &str)]) -> Reviewer {
         family: "fake-family".to_string(),
         family_error: None,
         command: fake_harness_command(vars),
+        env: Vec::new(),
         read_only: Some(ReadOnly {
             args: &[],
             env: &[],
@@ -113,6 +114,7 @@ fn fake_reviewer(vars: &[(&str, &str)]) -> Reviewer {
         credential_env: Vec::new(),
         login_paths: Vec::new(),
         review_dir: None,
+        templated: false,
     }
 }
 
@@ -465,7 +467,7 @@ fn this_repositorys_osf_toml_selects_its_reviewers_from_the_agent_list_in_order(
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let loaded = roster(&repo_root).expect("this repository's osf.toml roster loads");
     let names: Vec<&str> = loaded.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, vec!["codex", "claude", "opencode"], "{loaded:?}");
+    assert_eq!(names, vec!["claude", "opencode"], "{loaded:?}");
 }
 
 /// A Claude-built range's family (`anthropic`, from its `Code-Generator:`
