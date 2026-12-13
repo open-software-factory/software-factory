@@ -197,7 +197,10 @@ fn changed_repo(name: &str) -> TempRepo {
 }
 
 /// The spec and acceptance lens from the shipped catalogue, and the context it builds from `saved`.
-fn spec_context(repo: &TempRepo, saved: &Path) -> Result<String, String> {
+fn spec_context(
+    repo: &TempRepo,
+    saved: &Path,
+) -> Result<String, osf::review_context::ContextError> {
     let catalogue = osf::lenses::load(&repo.dir, None).expect("the shipped catalogue loads");
     let lens = catalogue
         .lenses
@@ -230,16 +233,41 @@ fn the_saved_work_item_lets_the_shipped_spec_lens_build_its_context() {
     assert!(context.contains("it works"), "{context}");
 }
 
-/// With no linked issue the shipped lens is could-not-run, and the reason says to link one.
+/// With no linked issue the shipped lens is skipped, and the reason says to link one.
 #[test]
-fn with_no_linked_issue_the_shipped_spec_lens_is_could_not_run_and_says_to_link_one() {
+fn with_no_linked_issue_the_shipped_spec_lens_is_skipped_and_says_to_link_one() {
     let run = run_work_item("lens-missing", "Only prose.", ISSUE, None);
     let repo = changed_repo("work-item-lens-missing");
     let saved = repo.dir.join("work-item.json");
     std::fs::write(&saved, run.saved.expect("saved")).expect("copy writes");
     let err = spec_context(&repo, &saved).expect_err("the lens cannot build its context");
+    assert!(err.skipped(), "no linked issue skips the lens: {err}");
     assert!(
-        err.contains("work-item") && err.contains("Link one"),
+        err.reason().contains("work-item") && err.reason().contains("Link one"),
+        "{err}"
+    );
+}
+
+/// A linked issue that cannot be read stays could-not-run: only a pull request
+/// that links no issue at all skips the lens.
+#[test]
+fn a_linked_issue_that_cannot_be_read_keeps_the_shipped_spec_lens_could_not_run() {
+    let run = run_work_item(
+        "lens-gone",
+        "Issue: #9",
+        "",
+        Some("gh: Not Found (HTTP 404)"),
+    );
+    let repo = changed_repo("work-item-lens-gone");
+    let saved = repo.dir.join("work-item.json");
+    std::fs::write(&saved, run.saved.expect("saved")).expect("copy writes");
+    let err = spec_context(&repo, &saved).expect_err("the lens cannot build its context");
+    assert!(
+        !err.skipped(),
+        "a linked but unreadable issue does not skip: {err}"
+    );
+    assert!(
+        err.reason().contains("work-item") && err.reason().contains("was not found"),
         "{err}"
     );
 }

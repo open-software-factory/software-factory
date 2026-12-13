@@ -555,11 +555,11 @@ item records the issue number and the pull request's head commit. A reviewer
 refuses a saved work item that does not match its own pull request text and
 commit, and reports the reason. The issue's text is untrusted, like the pull
 request's body. The prompt tells the reviewer to treat it as data, and `osf`
-redacts a secret in it. A pull request with no readable linked issue makes
-the spec and acceptance lens could-not-run, with a reason that says to link
-one. A work item whose acceptance section is empty makes the spec and
-acceptance lens could-not-run too, with a reason that says the section is
-empty.
+redacts a secret in it. A pull request that links no issue skips the spec
+and acceptance lens, with a reason that says to link one, and the review is
+decided from the lenses that ran. An issue that is linked but cannot be read
+makes that lens could-not-run, as does a work item whose acceptance section
+is empty, with a reason that says so.
 
 The job also reads the lens catalogue from the base branch. It reads the
 `[agents]` and `[review]` settings from the base branch too. Those settings

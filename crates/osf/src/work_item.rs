@@ -6,9 +6,10 @@
 //! is untrusted input, as the pull request's own text is: it reaches a
 //! reviewer only as data, after osf's secret redaction.
 //!
-//! A pull request that links no issue, or links one that cannot be read,
-//! saves a reason instead of a body. The spec and acceptance lens then reports
-//! could-not-run with that reason.
+//! A pull request that links no issue saves a reason that says so, and a lens
+//! that needs the work item is skipped rather than failed. A pull request that
+//! links an issue that cannot be read saves a reason too, and a lens that needs
+//! the work item then reports could-not-run with it.
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
@@ -59,7 +60,13 @@ pub enum WorkItem {
         title: String,
         body: String,
     },
-    Missing(String),
+    /// The pull request links no issue in its own repository, so there is
+    /// nothing to read. A lens that needs the work item is skipped.
+    NotLinked(String),
+    /// The pull request links an issue, but it cannot be read as a work item:
+    /// the number names a pull request, the issue does not exist, or it cannot
+    /// be read. A lens that needs the work item is could-not-run.
+    Unreadable(String),
 }
 
 /// One reference found in text: the repository it names, if any, and the number.
@@ -352,8 +359,9 @@ pub fn named_issue(repository: &str, pr_body: &str) -> Option<u64> {
 /// commit is `head`, in `repository`.
 ///
 /// # Errors
-/// Returns the source's own error when it fails. A pull request with no
-/// readable linked issue is [`WorkItem::Missing`], not an error.
+/// Returns the source's own error when it fails. A pull request that links no
+/// issue is [`WorkItem::NotLinked`], and one whose linked issue cannot be read
+/// is [`WorkItem::Unreadable`]; neither is an error.
 pub fn find(
     source: &dyn IssueSource,
     repository: &str,
@@ -363,7 +371,7 @@ pub fn find(
     let all = candidates(pr_body);
     let issues = own_issues(repository, &all);
     let Some(number) = issues.first().copied() else {
-        return Ok(WorkItem::Missing(match all.first() {
+        return Ok(WorkItem::NotLinked(match all.first() {
             Some((Some(other), n)) => format!(
                 "the only issue linked is {other}#{n}, which is in another repository, and only an issue in {repository} is read. Link an issue in {repository}"
             ),
@@ -379,10 +387,10 @@ pub fn find(
             title,
             body: cut(&body),
         },
-        Fetched::NotAnIssue => WorkItem::Missing(format!(
+        Fetched::NotAnIssue => WorkItem::Unreadable(format!(
             "{reference} is a pull request, not an issue. Link the issue this pull request is for"
         )),
-        Fetched::NotFound => WorkItem::Missing(format!(
+        Fetched::NotFound => WorkItem::Unreadable(format!(
             "{reference} was not found or cannot be read. Link an issue in {repository} that exists"
         )),
     })
@@ -415,9 +423,50 @@ impl WorkItem {
                 "title": title,
                 "body": body,
             }),
-            WorkItem::Missing(reason) => serde_json::json!({"missing": reason}),
+            WorkItem::NotLinked(reason) => {
+                serde_json::json!({"missing": reason, "linked": false})
+            }
+            WorkItem::Unreadable(reason) => serde_json::json!({"missing": reason, "linked": true}),
         };
         value.to_string()
+    }
+}
+
+/// A saved work item: the issue's text, or why there is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SavedWorkItem {
+    /// The issue's text, as a reviewer receives it.
+    Text(String),
+    /// The pull request links no issue in its own repository.
+    NotLinked(String),
+    /// It links an issue, but the saved reason says it cannot be used.
+    Unreadable(String),
+}
+
+/// The saved work item from the JSON that [`WorkItem::to_json`] saved.
+///
+/// # Errors
+/// Returns an error when the text is not the saved JSON form.
+pub fn read_saved_item(text: &str) -> Result<SavedWorkItem, String> {
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| format!("the saved work item is not valid JSON: {e}"))?;
+    if let Some(reason) = value.get("missing").and_then(serde_json::Value::as_str) {
+        // A saved form with no `linked` field predates the distinction and
+        // never established that the pull request links no issue, so it stays
+        // could-not-run rather than being skipped.
+        return Ok(
+            match value.get("linked").and_then(serde_json::Value::as_bool) {
+                Some(false) => SavedWorkItem::NotLinked(reason.to_string()),
+                _ => SavedWorkItem::Unreadable(reason.to_string()),
+            },
+        );
+    }
+    let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str);
+    match (field("issue"), field("title"), field("body")) {
+        (Some(issue), Some(title), Some(body)) => Ok(SavedWorkItem::Text(format!(
+            "Issue: {issue} ({title})\n\n{body}"
+        ))),
+        _ => Err("the saved work item is not in the expected form".to_string()),
     }
 }
 
@@ -427,15 +476,9 @@ impl WorkItem {
 /// Returns the saved reason when the pull request had no readable work
 /// item, or says the text is not in the expected form.
 pub fn read_saved(text: &str) -> Result<String, String> {
-    let value: serde_json::Value = serde_json::from_str(text)
-        .map_err(|e| format!("the saved work item is not valid JSON: {e}"))?;
-    if let Some(reason) = value.get("missing").and_then(serde_json::Value::as_str) {
-        return Err(reason.to_string());
-    }
-    let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str);
-    match (field("issue"), field("title"), field("body")) {
-        (Some(issue), Some(title), Some(body)) => Ok(format!("Issue: {issue} ({title})\n\n{body}")),
-        _ => Err("the saved work item is not in the expected form".to_string()),
+    match read_saved_item(text)? {
+        SavedWorkItem::Text(body) => Ok(body),
+        SavedWorkItem::NotLinked(reason) | SavedWorkItem::Unreadable(reason) => Err(reason),
     }
 }
 
@@ -654,8 +697,8 @@ mod tests {
     fn with_no_linked_issue_the_reason_says_to_link_one() {
         let source = Fake::issue("unused");
         let item = find(&source, REPO, "A body that names no issue.", HEAD).expect("finds");
-        let WorkItem::Missing(reason) = item else {
-            panic!("expected Missing");
+        let WorkItem::NotLinked(reason) = item else {
+            panic!("expected NotLinked");
         };
         assert!(reason.contains("Link one"), "{reason}");
         assert!(source.asked.borrow().is_empty(), "nothing was fetched");
@@ -671,8 +714,8 @@ mod tests {
             HEAD,
         )
         .expect("finds");
-        let WorkItem::Missing(reason) = item else {
-            panic!("expected Missing");
+        let WorkItem::NotLinked(reason) = item else {
+            panic!("expected NotLinked");
         };
         assert!(
             reason.contains("open-software-factory/other-repo#3")
@@ -690,8 +733,8 @@ mod tests {
         ] {
             let source = Fake::answering(Ok(answer));
             let item = find(&source, REPO, "Issue: #3", HEAD).expect("finds");
-            let WorkItem::Missing(reason) = item else {
-                panic!("expected Missing");
+            let WorkItem::Unreadable(reason) = item else {
+                panic!("expected Unreadable");
             };
             assert!(reason.contains(expected), "{reason}");
         }
@@ -733,10 +776,31 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("## Done when"), "{text}");
-        let missing = WorkItem::Missing("link one".to_string());
+        let missing = WorkItem::Unreadable("link one".to_string());
         assert_eq!(read_saved(&missing.to_json()), Err("link one".to_string()));
         assert!(read_saved("{}").is_err());
         assert!(read_saved("not json").is_err());
+    }
+
+    #[test]
+    fn the_saved_form_says_whether_no_issue_is_linked_or_a_linked_one_is_unreadable() {
+        let not_linked = WorkItem::NotLinked("no issue is linked".to_string()).to_json();
+        assert_eq!(
+            read_saved_item(&not_linked),
+            Ok(SavedWorkItem::NotLinked("no issue is linked".to_string()))
+        );
+        let unreadable = WorkItem::Unreadable("was not found".to_string()).to_json();
+        assert_eq!(
+            read_saved_item(&unreadable),
+            Ok(SavedWorkItem::Unreadable("was not found".to_string()))
+        );
+        // A form saved before the distinction says nothing about a link, so it
+        // is never read as "no issue is linked".
+        let old = serde_json::json!({"missing": "no issue is linked"}).to_string();
+        assert_eq!(
+            read_saved_item(&old),
+            Ok(SavedWorkItem::Unreadable("no issue is linked".to_string()))
+        );
     }
 
     #[test]
@@ -787,7 +851,7 @@ mod tests {
 
     #[test]
     fn check_binding_passes_a_missing_work_item_with_no_pull_request_body() {
-        let json = WorkItem::Missing("none linked".to_string()).to_json();
+        let json = WorkItem::Unreadable("none linked".to_string()).to_json();
         assert!(check_binding(&json, REPO, HEAD, None).is_ok());
     }
 
@@ -834,7 +898,7 @@ mod tests {
 
     #[test]
     fn check_binding_passes_a_missing_work_item() {
-        let json = WorkItem::Missing("none linked".to_string()).to_json();
+        let json = WorkItem::Unreadable("none linked".to_string()).to_json();
         assert!(check_binding(&json, REPO, HEAD, Some("Only prose.")).is_ok());
     }
 
@@ -1173,7 +1237,11 @@ mod tests {
         ] {
             for fixture in [body.to_string(), crlf(body)] {
                 let item = find(&source, REPO, &fixture, HEAD).expect("finds");
-                assert_eq!(item, WorkItem::Missing(no_issue_linked(REPO)), "{fixture}");
+                assert_eq!(
+                    item,
+                    WorkItem::NotLinked(no_issue_linked(REPO)),
+                    "{fixture}"
+                );
             }
         }
         assert!(source.asked.borrow().is_empty(), "nothing was fetched");

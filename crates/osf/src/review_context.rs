@@ -5,11 +5,15 @@
 //! read-only checkout of the change at the head commit, and reads the diff
 //! and the commit log from a file in a read-only folder ([`ChangeFolder`]).
 //!
-//! A lens that declares `work-item` or `acceptance-criteria` makes the whole
-//! lens could-not-run, naming that input, when the work item is missing;
-//! nothing here guesses. Every other declared input is read from the
-//! checkout by the reviewer. Every path in the text is forward-slash and
-//! relative to the repository. Before the text is handed back, `osf scan`'s
+//! A lens that declares `work-item` or `acceptance-criteria` needs the
+//! work item. When the pull request links no issue, that input is absent
+//! rather than unreadable, and the lens is skipped: it is not counted in the
+//! review's score and never fails the review. When an issue is linked but its
+//! saved work item cannot be read, or the text has no acceptance criteria,
+//! the lens is could-not-run. Nothing here guesses. Every other declared
+//! input is read from the checkout by the reviewer. Every path in the text is
+//! forward-slash and relative to the repository. Before the text is handed
+//! back, `osf scan`'s
 //! own rules run over it and redact any match, so a secret in text osf
 //! inserts, such as the pull request body or the work item, never reaches a
 //! reviewer's prompt.
@@ -74,18 +78,64 @@ pub struct Sources<'a> {
     pub work_item_binding: Option<WorkItemBinding<'a>>,
 }
 
+/// Why a lens's metadata could not be built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContextError {
+    /// The lens needs the work item, and the pull request links no issue.
+    /// The lens is skipped, not failed and not counted as could-not-run.
+    MissingWorkItem(String),
+    /// Any other reason: a work item that is linked but unreadable or empty,
+    /// no material to diff, git that cannot be read, or redaction rules that
+    /// cannot be built.
+    Other(String),
+}
+
+impl ContextError {
+    /// The reason, as a reader sees it.
+    #[must_use]
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::MissingWorkItem(reason) | Self::Other(reason) => reason,
+        }
+    }
+
+    /// Whether the lens should be skipped rather than counted as could-not-run.
+    #[must_use]
+    pub fn skipped(&self) -> bool {
+        matches!(self, Self::MissingWorkItem(_))
+    }
+}
+
+impl std::fmt::Display for ContextError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
 /// Builds the metadata section of `lens`'s prompt from `sources`.
 ///
 /// # Errors
-/// Names the declared input that could not be found: a missing work item
-/// file, a work item with no acceptance heading, or no changed files
-/// against the base. Also names the reason when git cannot be read or the
-/// redaction rules cannot be built.
-pub fn build(lens: &Lens, sources: &Sources) -> Result<String, String> {
+/// Names the declared input that could not be found: a work item that was not
+/// supplied or cannot be read, a work item with no acceptance heading, or no
+/// changed files against the base. A pull request that links no issue is
+/// [`ContextError::MissingWorkItem`], which skips the lens; every other
+/// failure is [`ContextError::Other`]. Also names the reason when git cannot
+/// be read or the redaction rules cannot be built.
+pub fn build(lens: &Lens, sources: &Sources) -> Result<String, ContextError> {
     let needs_work_item = lens.context.contains(&ContextInput::WorkItem)
         || lens.context.contains(&ContextInput::AcceptanceCriteria);
     let work_item = if needs_work_item {
-        Some(read_work_item(sources).map_err(|reason| format!("work-item: {reason}"))?)
+        match read_work_item(sources) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                let reason = format!("work-item: {}", error.reason());
+                return Err(if matches!(error, WorkItemError::NotLinked(_)) {
+                    ContextError::MissingWorkItem(reason)
+                } else {
+                    ContextError::Other(reason)
+                });
+            }
+        }
     } else if sources.work_item.is_some() {
         // A lens that does not need the work item still shows it when there is one.
         read_work_item(sources).ok()
@@ -95,12 +145,12 @@ pub fn build(lens: &Lens, sources: &Sources) -> Result<String, String> {
     if lens.context.contains(&ContextInput::AcceptanceCriteria) {
         let body = work_item.as_deref().unwrap_or_default();
         if acceptance_section_text(body).is_none() {
-            return Err(if acceptance_heading_present(body) {
+            return Err(ContextError::Other(if acceptance_heading_present(body) {
                 "acceptance-criteria: the acceptance criteria section is empty".to_string()
             } else {
                 "acceptance-criteria: the work item has no \"Done when\" or \"Acceptance criteria\" heading"
                     .to_string()
-            });
+            }));
         }
     }
 
@@ -114,17 +164,17 @@ pub fn build(lens: &Lens, sources: &Sources) -> Result<String, String> {
             pr.body.as_deref().unwrap_or("(none)")
         );
     }
-    text.push_str(&commits_section(sources)?);
+    text.push_str(&commits_section(sources).map_err(ContextError::Other)?);
     text.push_str("\n\n");
-    text.push_str(&changed_files_section(sources)?);
+    text.push_str(&changed_files_section(sources).map_err(ContextError::Other)?);
     if let Some(body) = &work_item {
         let _ = write!(text, "\n\n## work item\n{body}");
     }
     text.push_str("\n\n");
-    text.push_str(&decision_records_section(sources)?);
+    text.push_str(&decision_records_section(sources).map_err(ContextError::Other)?);
 
     let (redacted, redactions) = redact_secrets(sources.root, sources.config_root, &text)
-        .map_err(|reason| format!("context: {reason}"))?;
+        .map_err(|reason| ContextError::Other(format!("context: {reason}")))?;
     Ok(append_redaction_note(redacted, redactions))
 }
 
@@ -256,11 +306,29 @@ fn changed_files_section(sources: &Sources) -> Result<String, String> {
 
 // --- the work item and its acceptance criteria -----------------------------
 
+/// Why a lens's work item could not be read.
+#[derive(Debug)]
+enum WorkItemError {
+    /// The pull request links no issue in its own repository.
+    NotLinked(String),
+    /// The work item was not supplied, or is there but cannot be used.
+    Other(String),
+}
+
+impl WorkItemError {
+    /// The reason, as a reader sees it.
+    fn reason(&self) -> &str {
+        match self {
+            Self::NotLinked(reason) | Self::Other(reason) => reason,
+        }
+    }
+}
+
 /// The work item's saved text, from the file the caller named. A `.json`
 /// file is the form `osf review work-item` saves, which holds either the
 /// issue's text or the reason the pull request has none. Any other file is
 /// the work item's text itself.
-fn read_work_item(sources: &Sources) -> Result<String, String> {
+fn read_work_item(sources: &Sources) -> Result<String, WorkItemError> {
     let from_environment = || {
         std::env::var("OSF_WORK_ITEM")
             .ok()
@@ -270,8 +338,10 @@ fn read_work_item(sources: &Sources) -> Result<String, String> {
     let (text, from_env) = match path {
         None => {
             let text = from_environment().ok_or_else(|| {
-                "no work item was given: set OSF_WORK_ITEM, pass --work-item, or link an issue on the pull request's Issue line"
-                    .to_string()
+                WorkItemError::Other(
+                    "no work item was given: set OSF_WORK_ITEM, pass --work-item, or link an issue on the pull request's Issue line"
+                        .to_string(),
+                )
             })?;
             (text, true)
         }
@@ -282,11 +352,17 @@ fn read_work_item(sources: &Sources) -> Result<String, String> {
             // stays an error, so an unreadable path never silently becomes
             // the environment's text.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let text = from_environment()
-                    .ok_or_else(|| format!("{}: cannot be read: {e}", forward_slash(path)))?;
+                let text = from_environment().ok_or_else(|| {
+                    WorkItemError::Other(format!("{}: cannot be read: {e}", forward_slash(path)))
+                })?;
                 (text, true)
             }
-            Err(e) => return Err(format!("{}: cannot be read: {e}", forward_slash(path))),
+            Err(e) => {
+                return Err(WorkItemError::Other(format!(
+                    "{}: cannot be read: {e}",
+                    forward_slash(path)
+                )))
+            }
         },
     };
     // The extension says whether a file is the saved-JSON form. Text that
@@ -299,9 +375,18 @@ fn read_work_item(sources: &Sources) -> Result<String, String> {
     {
         if let Some(binding) = sources.work_item_binding {
             let body = sources.pull_request.and_then(|pr| pr.body.as_deref());
-            crate::work_item::check_binding(&text, binding.repository, binding.head, body)?;
+            crate::work_item::check_binding(&text, binding.repository, binding.head, body)
+                .map_err(WorkItemError::Other)?;
         }
-        return crate::work_item::read_saved(&text);
+        return match crate::work_item::read_saved_item(&text).map_err(WorkItemError::Other)? {
+            crate::work_item::SavedWorkItem::Text(text) => Ok(text),
+            crate::work_item::SavedWorkItem::NotLinked(reason) => {
+                Err(WorkItemError::NotLinked(reason))
+            }
+            crate::work_item::SavedWorkItem::Unreadable(reason) => {
+                Err(WorkItemError::Other(reason))
+            }
+        };
     }
     Ok(text)
 }
@@ -882,7 +967,11 @@ mod tests {
             work_item_binding: None,
         };
         let err = read_work_item(&sources).expect_err("a directory is not a work item");
-        assert!(!err.contains("environment text"), "{err}");
+        assert!(
+            !err.reason().contains("environment text"),
+            "{}",
+            err.reason()
+        );
         std::env::remove_var("OSF_WORK_ITEM");
     }
 }
