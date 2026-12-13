@@ -381,6 +381,13 @@ no quorum or with no reviewer answering, posts a comment and never an
 approval. The posted event and the exit code of `osf review run` and
 `osf review reduce` come from the same verdict.
 
+The pull request's review summary lives in one managed issue comment carrying
+`<!-- osf-review-summary -->`. A later round updates that comment in place
+instead of posting another summary; inline findings still post on the round's
+own review. If the managed comment is gone, the next round creates it again.
+Summaries posted before this change stay as history and are not deleted, so a
+reader should follow the managed comment. The journal still holds every round.
+
 When a reviewer's command exits with an error, `osf` reads what the command
 printed to standard output and standard error. It puts only a fixed
 category in the reason, with the exit code and the seconds it ran, such as
