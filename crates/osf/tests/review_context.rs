@@ -69,7 +69,7 @@ fn a_lens_with_no_work_item_file_fails_naming_work_item() {
         ContextInput::AcceptanceCriteria,
     ]);
     let err = build(&lens, &sources(&repo, None)).expect_err("must fail");
-    assert!(err.contains("work-item"), "{err}");
+    assert!(err.reason().contains("work-item"), "{err}");
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn a_work_item_with_no_acceptance_heading_fails_naming_acceptance_criteria() {
         ContextInput::AcceptanceCriteria,
     ]);
     let err = build(&lens, &sources(&repo, Some(&work_item))).expect_err("must fail");
-    assert!(err.contains("acceptance-criteria"), "{err}");
+    assert!(err.reason().contains("acceptance-criteria"), "{err}");
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_change_with_no_changed_files_fails() {
     repo.commit("base");
     repo.track_origin_main();
     let err = build(&lens_with(Vec::new()), &sources(&repo, None)).expect_err("must fail");
-    assert!(err.contains("no changed files"), "{err}");
+    assert!(err.reason().contains("no changed files"), "{err}");
 }
 
 #[test]
@@ -326,7 +326,10 @@ fn a_work_item_bound_to_another_commit_is_refused_by_name() {
         head: other,
     });
     let err = build(&lens_with(vec![ContextInput::WorkItem]), &src).expect_err("must fail");
-    assert!(err.contains(head) && err.contains(other), "{err}");
+    assert!(
+        err.reason().contains(head) && err.reason().contains(other),
+        "{err}"
+    );
 }
 
 /// An acceptance heading with no text under it is could-not-run for the
@@ -348,7 +351,7 @@ fn an_empty_acceptance_section_fails_the_spec_and_acceptance_lens() {
         .expect("the shipped spec and acceptance lens");
     let err = build(lens, &sources(&repo, Some(&work_item))).expect_err("must fail");
     assert!(
-        err.contains("acceptance-criteria") && err.contains("empty"),
+        err.reason().contains("acceptance-criteria") && err.reason().contains("empty"),
         "{err}"
     );
 }

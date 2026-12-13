@@ -2587,7 +2587,8 @@ fn review_work_item_cmd(args: &ReviewWorkItemArgs) -> ExitCode {
         osf::work_item::WorkItem::Found { reference, .. } => {
             println!("work item: {reference}");
         }
-        osf::work_item::WorkItem::Missing(reason) => println!("work item: none, {reason}"),
+        osf::work_item::WorkItem::NotLinked(reason)
+        | osf::work_item::WorkItem::Unreadable(reason) => println!("work item: none, {reason}"),
     }
     ExitCode::SUCCESS
 }
