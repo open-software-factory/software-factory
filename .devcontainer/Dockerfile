@@ -282,27 +282,37 @@ RUN --mount=type=cache,target=/root/.npm \
     ln -s /opt/dsh/node_modules/.bin/dsh /usr/local/bin/dsh && \
     dsh --version
 
-# Build osf from this workspace. The build directory sits outside
-# /workspace, the path the running container later bind-mounts the repo
-# onto, so the installed binary below does not depend on that mount.
+# Build osf from this workspace and install only the binary. The build
+# directory sits outside /workspace, the path the running container later
+# bind-mounts the repo onto, so the installed binary does not depend on
+# that mount.
+#
+# The build, the install and the cleanup share one RUN on purpose. A later
+# RUN that deleted the build tree would hide it in the running container
+# but leave every byte of it in this image, and each review run pulls this
+# image four times. Keep them together.
 WORKDIR /usr/src/osf-build
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+# The binary lands root-owned and read-only for every user. The container
+# user, created below, owns neither the file nor its directory, so it
+# cannot replace osf with a version that skips a check.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    cargo build --release --bin osf
-
-# Install the binary root-owned and read-only for every user. The
-# container user, created below, owns neither the file nor its directory,
-# so it cannot replace osf with a version that skips a check.
-RUN mkdir -p /opt/factory/bin && \
-    install -o root -g root -m 0555 /usr/src/osf-build/target/release/osf /opt/factory/bin/osf && \
+    cargo build --release --bin osf && \
+    mkdir -p /opt/factory/bin && \
+    install -o root -g root -m 0555 target/release/osf /opt/factory/bin/osf && \
     rm -rf /usr/src/osf-build
 
 # The dsh, omp, and OpenCode writing-check integrations, built from this
 # same workspace's pnpm lockfile so their dependency versions match exactly
 # what `pnpm -r test` already proves elsewhere in CI. The build directory
 # sits outside /workspace for the same reason the osf build above does.
+#
+# Only the built output is kept, under /opt/factory/plugins. The install,
+# the build, that copy and the cleanup share one RUN for the same reason
+# the osf build does: a later RUN would hide the workspace tree without
+# taking its bytes out of the image.
 WORKDIR /usr/src/factory-build
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps ./apps
@@ -311,7 +321,16 @@ COPY integrations ./integrations
 RUN --mount=type=cache,target=/root/.local/share/pnpm \
     --mount=type=cache,target=/root/.cache \
     pnpm install --frozen-lockfile && \
-    pnpm --filter ./integrations/dsh --filter ./integrations/omp --filter ./integrations/opencode run build
+    pnpm --filter ./integrations/dsh --filter ./integrations/omp --filter ./integrations/opencode run build && \
+    for name in dsh omp opencode; do \
+      mkdir -p "/opt/factory/plugins/${name}"; \
+      cp "integrations/${name}/package.json" "/opt/factory/plugins/${name}/package.json"; \
+      cp -R "integrations/${name}/dist" "/opt/factory/plugins/${name}/dist"; \
+    done && \
+    cp integrations/dsh/cordis.patch.yml /opt/factory/plugins/dsh/cordis.patch.yml && \
+    chmod -R a+rX /opt/factory/plugins && \
+    rm -rf /usr/src/factory-build
+WORKDIR /
 
 # Root-owned git hooks. Each file only calls osf; see docs/development.md
 # for what each check does and how to run it by hand.
@@ -448,11 +467,11 @@ RUN set -eu; \
       mkdir -p "${P}/node_modules/@open-software-factory/osf-dsh-plugin"; \
       cp /opt/dsh-profile/profile.package.json "${P}/package.json"; \
       cp /opt/dsh-profile/cordis.patch.yml "${P}/cordis.patch.yml"; \
-      cp /usr/src/factory-build/integrations/dsh/package.json \
-        /usr/src/factory-build/integrations/dsh/cordis.patch.yml \
+      cp /opt/factory/plugins/dsh/package.json \
+        /opt/factory/plugins/dsh/cordis.patch.yml \
         "${P}/node_modules/@open-software-factory/osf-dsh-plugin/"; \
       mkdir "${P}/node_modules/@open-software-factory/osf-dsh-plugin/dist"; \
-      cp -r /usr/src/factory-build/integrations/dsh/dist/src \
+      cp -r /opt/factory/plugins/dsh/dist/src \
         "${P}/node_modules/@open-software-factory/osf-dsh-plugin/dist/src"; \
     done; \
     chown -R dev:dev "${DEV_HOME}/.dsh"; \
@@ -511,16 +530,12 @@ RUN set -eu; \
       name="${pair#*:}"; \
       target="${DEV_HOME}/node_modules/@open-software-factory/${name}"; \
       mkdir -p "$target"; \
-      cp "/usr/src/factory-build/integrations/${src}/package.json" "$target/package.json"; \
-      cp -r "/usr/src/factory-build/integrations/${src}/dist" "$target/dist"; \
+      cp "/opt/factory/plugins/${src}/package.json" "$target/package.json"; \
+      cp -r "/opt/factory/plugins/${src}/dist" "$target/dist"; \
     done; \
     chown -R root:root "${DEV_HOME}/node_modules"; \
     find "${DEV_HOME}/node_modules" -type d -exec chmod 0555 {} +; \
     find "${DEV_HOME}/node_modules" -type f -exec chmod 0444 {} +
-
-# The node_modules build tree for the three plugins above is no longer
-# needed once their dist/ output is copied out.
-RUN rm -rf /usr/src/factory-build
 
 WORKDIR ${WORKSPACE_ROOT}
 

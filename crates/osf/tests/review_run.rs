@@ -212,6 +212,27 @@ fn review_repo_with_lens(name: &str, osf_toml: &str, lens: &str, lens_toml: &str
     repo
 }
 
+/// [`review_repo_with_active_lenses`], with the spec and acceptance lens
+/// carrying its shipped `context` list, so it needs the work item, and one
+/// other always-on lens that needs nothing but the change.
+#[cfg(unix)]
+fn review_repo_with_spec_and_correctness_lenses(name: &str, osf_toml: &str) -> TempRepo {
+    let repo = TempRepo::new(name);
+    write_active_lenses_to(&repo.dir, &["correctness"]);
+    repo.write(
+        ".osf/review-lenses/spec-and-acceptance.toml",
+        include_str!("../defaults/review-lenses/spec-and-acceptance.toml"),
+    );
+    repo.write("osf.toml", osf_toml);
+    repo.write("src/lib.rs", "fn one() {}\nfn broken() {}\n");
+    repo.write("README.md", "base\n");
+    repo.commit("base");
+    repo.track_origin_main();
+    repo.write("README.md", "base\nplus a change to review\n");
+    repo.commit(BUILT_BY_UNUSED_FAMILY);
+    repo
+}
+
 /// [`review_repo_with`], with each of `links` committed in the base commit as a
 /// symbolic link named by the first item and pointing at the second.
 #[cfg(unix)]
@@ -2034,6 +2055,8 @@ fn a_credential_in_a_trailer_reaches_no_destination() {
     let path = path_with_dir_first(&gh_dir);
     let payload_file = gh_holder.join("payload.json");
     let payload_path = payload_file.display().to_string();
+    let summary_file = gh_holder.join("summary.json");
+    let summary_path = summary_file.display().to_string();
 
     // Saved JSON.
     let file = repo.dir.join("codex.json").display().to_string();
@@ -2063,7 +2086,11 @@ fn a_credential_in_a_trailer_reaches_no_destination() {
     let output = fakes.run_with_env(
         &repo.dir,
         &home,
-        &[("PATH", &path), ("FAKE_GH_PAYLOAD", &payload_path)],
+        &[
+            ("PATH", &path),
+            ("FAKE_GH_PAYLOAD", &payload_path),
+            ("FAKE_GH_SUMMARY", &summary_path),
+        ],
         &[
             "review",
             "run",
@@ -2081,9 +2108,9 @@ fn a_credential_in_a_trailer_reaches_no_destination() {
     assert!(console.contains("names no known model family"), "{console}");
     assert!(!console.contains(secret), "console: {console}");
     assert!(!journal_text(&home).contains(secret), "journal");
-    let payload = std::fs::read_to_string(&payload_file).expect("the fake gh saved the payload");
-    assert!(payload.contains("names no known model family"), "{payload}");
-    assert!(!payload.contains(secret), "posted summary: {payload}");
+    let summary = std::fs::read_to_string(&summary_file).expect("the fake gh saved the summary");
+    assert!(summary.contains("names no known model family"), "{summary}");
+    assert!(!summary.contains(secret), "posted summary: {summary}");
 }
 
 /// Fifty commits without a trailer still post the review: the
@@ -2103,10 +2130,16 @@ fn many_commits_without_a_trailer_still_post_a_review_within_the_limit() {
     let path = path_with_dir_first(&gh_dir);
     let payload_file = gh_holder.join("payload.json");
     let payload_path = payload_file.display().to_string();
+    let summary_file = gh_holder.join("summary.json");
+    let summary_path = summary_file.display().to_string();
     let output = fakes.run_with_env(
         &repo.dir,
         &home,
-        &[("PATH", &path), ("FAKE_GH_PAYLOAD", &payload_path)],
+        &[
+            ("PATH", &path),
+            ("FAKE_GH_PAYLOAD", &payload_path),
+            ("FAKE_GH_SUMMARY", &summary_path),
+        ],
         &[
             "review",
             "run",
@@ -2118,15 +2151,19 @@ fn many_commits_without_a_trailer_still_post_a_review_within_the_limit() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("posted review"), "{stdout}");
+    let summary: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&summary_file).expect("the fake gh saved the summary"),
+    )
+    .expect("summary is JSON");
+    let body = summary
+        .get("body")
+        .and_then(serde_json::Value::as_str)
+        .expect("a summary body");
+    assert!(body.len() <= 2000, "{}", body.len());
     let payload: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(&payload_file).expect("the fake gh saved the payload"),
     )
     .expect("payload is JSON");
-    let body = payload
-        .get("body")
-        .and_then(serde_json::Value::as_str)
-        .expect("a body");
-    assert!(body.len() <= 2000, "{}", body.len());
     assert!(
         body.contains("more commits with an unknown builder family"),
         "{body}"
@@ -2694,6 +2731,12 @@ fn write_fake_gh(dir: &Path, head_sha: &str) -> PathBuf {
          case \"$1 $2\" in\n\
          \x20\x20'pr view') echo '{{\"headRefOid\":\"{head_sha}\"}}' ;;\n\
          \x20\x20'pr diff') if [ \"$FAKE_GH_DIFF\" = 'fail' ]; then echo 'gh: HTTP 406: diff too large' 1>&2; exit 1; fi; printf 'diff --git a/README.md b/README.md\\n--- a/README.md\\n+++ b/README.md\\n@@ -1 +1,2 @@\\n base\\n+plus a change to review\\n' ;;\n\
+         \x20\x20'api graphql') echo 'osf[bot]' ;;\n\
+         \x20\x20'api --paginate') echo '[[]]' ;;\n\
+         \x20\x20'api --method')\n\
+         \x20\x20\x20\x20cat > \"${{FAKE_GH_SUMMARY:-/dev/null}}\"\n\
+         \x20\x20\x20\x20echo '{{\"id\":100,\"body\":\"<!-- osf-review-summary -->\",\"user\":{{\"login\":\"osf[bot]\",\"type\":\"Bot\"}},\"html_url\":\"https://example.invalid/c/100\"}}'\n\
+         \x20\x20\x20\x20;;\n\
          \x20\x20'api -X')\n\
          \x20\x20\x20\x20cat > \"${{FAKE_GH_PAYLOAD:-/dev/null}}\"\n\
          \x20\x20\x20\x20if [ \"$FAKE_GH_MODE\" = 'refuse' ]; then\n\
@@ -2750,10 +2793,16 @@ fn post_to_puts_a_finding_outside_the_diff_in_the_body() {
     let path = path_with_dir_first(&gh_dir);
     let payload_file = gh_holder.join("payload.json");
     let payload_path = payload_file.display().to_string();
+    let summary_file = gh_holder.join("summary.json");
+    let summary_path = summary_file.display().to_string();
     let output = fakes.run_with_env(
         &repo.dir,
         &home,
-        &[("PATH", &path), ("FAKE_GH_PAYLOAD", &payload_path)],
+        &[
+            ("PATH", &path),
+            ("FAKE_GH_PAYLOAD", &payload_path),
+            ("FAKE_GH_SUMMARY", &summary_path),
+        ],
         &[
             "review",
             "run",
@@ -2775,18 +2824,26 @@ fn post_to_puts_a_finding_outside_the_diff_in_the_body() {
         Some(&Vec::new()),
         "{payload}"
     );
-    let body = payload
+    let summary: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&summary_file).expect("the fake gh saved the summary"),
+    )
+    .expect("summary is JSON");
+    let body = summary
         .get("body")
         .and_then(serde_json::Value::as_str)
-        .expect("a body");
+        .expect("a summary body");
     assert!(body.contains("Findings outside the diff"), "{body}");
     assert!(body.contains("src/lib.rs:2"), "{body}");
 }
 
 /// Runs `--post-to` with a fake `gh` whose diff call fails, and returns the
-/// run's stdout and the review payload the fake `gh` kept.
+/// run's stdout, the review payload, and the managed summary payload the fake
+/// `gh` kept.
 #[cfg(unix)]
-fn post_with_failing_diff(name: &str, answer: &str) -> (String, serde_json::Value) {
+fn post_with_failing_diff(
+    name: &str,
+    answer: &str,
+) -> (String, serde_json::Value, serde_json::Value) {
     let fakes = Fakes::new(
         "",
         &[
@@ -2801,12 +2858,15 @@ fn post_with_failing_diff(name: &str, answer: &str) -> (String, serde_json::Valu
     let path = path_with_dir_first(&gh_dir);
     let payload_file = gh_holder.join("payload.json");
     let payload_path = payload_file.display().to_string();
+    let summary_file = gh_holder.join("summary.json");
+    let summary_path = summary_file.display().to_string();
     let output = fakes.run_with_env(
         &repo.dir,
         &home,
         &[
             ("PATH", &path),
             ("FAKE_GH_PAYLOAD", &payload_path),
+            ("FAKE_GH_SUMMARY", &summary_path),
             ("FAKE_GH_DIFF", "fail"),
         ],
         &[
@@ -2822,9 +2882,14 @@ fn post_with_failing_diff(name: &str, answer: &str) -> (String, serde_json::Valu
         &std::fs::read_to_string(&payload_file).expect("the fake gh saved the payload"),
     )
     .expect("payload is JSON");
+    let summary: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&summary_file).expect("the fake gh saved the summary"),
+    )
+    .expect("summary is JSON");
     (
         String::from_utf8_lossy(&output.stdout).into_owned(),
         payload,
+        summary,
     )
 }
 
@@ -2834,7 +2899,7 @@ fn post_with_failing_diff(name: &str, answer: &str) -> (String, serde_json::Valu
 #[test]
 #[cfg(unix)]
 fn post_to_places_findings_in_the_body_when_the_diff_cannot_be_read() {
-    let (stdout, payload) = post_with_failing_diff("post-to-diff-fails", "blocker.json");
+    let (stdout, payload, summary) = post_with_failing_diff("post-to-diff-fails", "blocker.json");
     assert!(stdout.contains("posted review"), "{stdout}");
     assert_eq!(
         payload
@@ -2843,10 +2908,10 @@ fn post_to_places_findings_in_the_body_when_the_diff_cannot_be_read() {
         Some(&Vec::new()),
         "{payload}"
     );
-    let body = payload
+    let body = summary
         .get("body")
         .and_then(serde_json::Value::as_str)
-        .expect("body");
+        .expect("summary body");
     assert!(body.contains("inline placement was unavailable"), "{body}");
     assert!(body.contains("src/lib.rs:2"), "{body}");
     assert_eq!(
@@ -2860,12 +2925,13 @@ fn post_to_places_findings_in_the_body_when_the_diff_cannot_be_read() {
 #[test]
 #[cfg(unix)]
 fn post_to_with_no_findings_does_not_need_the_diff() {
-    let (stdout, payload) = post_with_failing_diff("post-to-no-findings-diff-fails", "valid.json");
+    let (stdout, _payload, summary) =
+        post_with_failing_diff("post-to-no-findings-diff-fails", "valid.json");
     assert!(stdout.contains("posted review"), "{stdout}");
-    let body = payload
+    let body = summary
         .get("body")
         .and_then(serde_json::Value::as_str)
-        .expect("body");
+        .expect("summary body");
     assert!(!body.contains("unavailable"), "{body}");
 }
 
@@ -5208,6 +5274,80 @@ fn a_lens_whose_context_cannot_be_built_still_gets_a_could_not_run_event() {
     assert!(
         reason.contains("no work item was given"),
         "the reason names the missing work item: {reason}"
+    );
+}
+
+/// A pull request that links no issue skips the spec and acceptance lens,
+/// still reviews every other lens, and passes on the lenses that ran.
+#[test]
+#[cfg(unix)]
+fn a_pull_request_with_no_linked_issue_skips_the_spec_lens_and_passes_the_rest() {
+    let answers = TempDir::new("review-run-no-issue-answers");
+    write_lens_answers(&answers, &["correctness"]);
+    let body = format!(
+        "{LENS_FROM_STDIN}\
+         cat '{answers}/'\"$lens\"'.json'\n",
+        answers = answers.display()
+    );
+    let fakes = Fakes::new("", &[("opencode", Fake::Script(body))]);
+    let repo = review_repo_with_spec_and_correctness_lenses(
+        "no-linked-issue",
+        &fakes.osf_toml_with_qwen_opencode(),
+    );
+    let inputs = TempDir::new("review-run-no-issue-inputs");
+    let work_item = inputs.join("work-item.json");
+    std::fs::write(
+        &work_item,
+        serde_json::json!({
+            "missing": "no issue is linked: add an Issue line that names the issue this pull request is for",
+            "linked": false,
+        })
+        .to_string(),
+    )
+    .expect("work item writes");
+    let home = common::isolated_home("review-run-no-linked-issue");
+    let output = fakes.run(
+        &repo.dir,
+        &home,
+        &[
+            "review",
+            "run",
+            "--base",
+            "origin/main",
+            "--work-item",
+            &work_item.to_string_lossy(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout_of(&output),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = stdout_of(&output);
+    assert!(stdout.contains("correctness: pass"), "{stdout}");
+    assert!(
+        stdout.contains("spec-and-acceptance: skipped: work-item: no issue is linked"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("verdict: pass"), "{stdout}");
+    let events = journal_review_answers(&home);
+    let spec: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|event| event["lens"] == "spec-and-acceptance")
+        .collect();
+    assert!(
+        !spec.is_empty(),
+        "the skipped lens is journaled: {events:?}"
+    );
+    for event in spec {
+        assert_eq!(event["result"], "skipped", "{event}");
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| event["lens"] == "correctness" && event["result"] == "answered"),
+        "{events:?}"
     );
 }
 

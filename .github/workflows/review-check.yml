@@ -156,9 +156,10 @@ jobs:
         env:
           OSF_REF: ${{ inputs.osf-ref }}
           OSF_REPOSITORY: ${{ inputs.osf-repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
         run: |
+          WORKFLOW_REPOSITORY=$(printf '%s' "$WORKFLOW_REF" | cut -d/ -f1-2)
           if ! printf '%s' "$OSF_REF" | grep -Eq '^[0-9a-f]{40}$'; then
             echo "osf review: the osf-ref input must be a full 40-character commit SHA" >&2
             exit 1
@@ -178,7 +179,9 @@ jobs:
 
       # The runner owns the checkout and the image user does not, so the build writes only here.
       - name: Make the folder the build writes to
-        run: mkdir build-out
+        # The self-hosted runner reuses its workspace, so a previous review may
+        # have left build-out behind. Clear it so this run builds from scratch.
+        run: rm -rf build-out && mkdir build-out
 
       - name: Build the pinned osf only, with no cache
         run: >-

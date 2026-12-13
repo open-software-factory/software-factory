@@ -57,9 +57,10 @@ pub struct Trigger {
 }
 
 /// One input a lens declares it needs. Only `work-item` and
-/// `acceptance-criteria` change what osf assembles: they must exist, or the
-/// lens is could-not-run. The reviewer reads every other input from its
-/// checkout.
+/// `acceptance-criteria` change what osf assembles. A pull request that links
+/// no issue skips the lens; a linked work item that is unreadable, or has no
+/// acceptance criteria, makes it could-not-run. The reviewer reads every
+/// other input from its checkout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ContextInput {

@@ -406,6 +406,14 @@ the posted event still come from the reducer's verdict. The table does not
 list each reviewer's findings, criterion scores or transcript; those stay
 in the review comments, the journal and the run file `--out` writes.
 
+The pull request's review summary lives in one managed issue comment carrying
+`<!-- osf-review-summary -->`. A later round updates that comment in place
+instead of posting another summary; inline findings still post on the round's
+own review. If the managed comment is gone, the next round creates it again.
+Summaries posted before this change stay as history and are not deleted, so a
+reader should follow the managed comment. The journal still holds every round.
+
+
 When a reviewer's command exits with an error, `osf` reads what the command
 printed to standard output and standard error. It puts only a fixed
 category in the reason, with the exit code and the seconds it ran, such as
@@ -580,11 +588,11 @@ item records the issue number and the pull request's head commit. A reviewer
 refuses a saved work item that does not match its own pull request text and
 commit, and reports the reason. The issue's text is untrusted, like the pull
 request's body. The prompt tells the reviewer to treat it as data, and `osf`
-redacts a secret in it. A pull request with no readable linked issue makes
-the spec and acceptance lens could-not-run, with a reason that says to link
-one. A work item whose acceptance section is empty makes the spec and
-acceptance lens could-not-run too, with a reason that says the section is
-empty.
+redacts a secret in it. A pull request that links no issue skips the spec
+and acceptance lens, with a reason that says to link one, and the review is
+decided from the lenses that ran. An issue that is linked but cannot be read
+makes that lens could-not-run, as does a work item whose acceptance section
+is empty, with a reason that says so.
 
 The job also reads the lens catalogue from the base branch. It reads the
 `[agents]` and `[review]` settings from the base branch too. Those settings
@@ -679,6 +687,26 @@ To use a newer image, open a pull request that changes the digest in
 `REVIEW_IMAGE`. Take the digest of the manifest list from the build log of
 the `devcontainer image` workflow run for the commit you want. The change
 is reviewed like any other workflow change.
+
+The one image serves both the development container and the review check, so
+one review pulls it four times: the build job, each enabled reviewer job, and
+the final job. It carries the pinned Rust toolchain, Node, every coding agent
+the agent list enables, the three built writing-check plugins, the Python
+skill tools, moon, gh, git-town, actionlint, kache, the third-party skills
+and the hooks. The reviewer CLIs run from it, and the rest is what a
+developer needs.
+
+The image must not carry a build tree. A Docker layer keeps every file a step
+wrote, even after a later step deletes it, so the osf release build and the
+pnpm workspace build each install their output and delete the tree in one
+RUN. The image then holds `/opt/factory/bin/osf` and `/opt/factory/plugins/`,
+not the `target/` and `node_modules/` trees behind them.
+`crates/osf/tests/devcontainer_dockerfile.rs` fails if a later change splits a
+build from its cleanup, and `.devcontainer/tests/image-clean.sh` checks both
+trees are absent in the built image. Beyond what the review path needs, the
+image keeps the Python skill tools that only `osf lint skill` uses, the
+`rustfmt` and `clippy` components, moon, gh, git-town and actionlint. A
+reviewer-only image would drop those; it is not part of this change.
 
 Each step that runs `osf` in a container goes through `docker run` against
 that image. Each docker run gets its own fresh, disposable container. The

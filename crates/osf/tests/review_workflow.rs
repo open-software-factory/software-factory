@@ -1147,8 +1147,8 @@ fn the_build_job_builds_only_the_pinned_osf_and_refuses_a_moving_reference() {
         "the build job refuses a reference that is not a full commit SHA: {build}"
     );
     assert!(
-        build.contains("WORKFLOW_SHA: ${{ job.workflow_sha }}")
-            && build.contains("WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}")
+        build.contains("WORKFLOW_SHA: ${{ github.workflow_sha }}")
+            && build.contains("WORKFLOW_REF: ${{ github.workflow_ref }}")
             && build.contains("OSF_REPOSITORY: ${{ inputs.osf-repository }}")
             && build.contains("\"$OSF_REF\" != \"$WORKFLOW_SHA\"")
             && build.contains("\"$OSF_REPOSITORY\" != \"$WORKFLOW_REPOSITORY\""),
