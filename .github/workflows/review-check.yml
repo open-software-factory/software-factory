@@ -178,7 +178,9 @@ jobs:
 
       # The runner owns the checkout and the image user does not, so the build writes only here.
       - name: Make the folder the build writes to
-        run: mkdir build-out
+        # The self-hosted runner reuses its workspace, so a previous review may
+        # have left build-out behind. Clear it so this run builds from scratch.
+        run: rm -rf build-out && mkdir build-out
 
       - name: Build the pinned osf only, with no cache
         run: >-

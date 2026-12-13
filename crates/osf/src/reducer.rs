@@ -102,11 +102,20 @@ pub fn count(answers: &[LensAnswer]) -> Counted {
 }
 
 /// One lens's verdict: a score out of 1, a score with the blockers that
-/// vetoed it, or that it never reached quorum to run at all.
+/// vetoed it, that it was skipped because an input it needs is absent, or that
+/// it never reached quorum to run at all.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LensVerdict {
-    Pass { score: f64 },
-    Fail { score: f64, blockers: usize },
+    Pass {
+        score: f64,
+    },
+    Fail {
+        score: f64,
+        blockers: usize,
+    },
+    /// The lens needs an input the pull request does not have, such as a work
+    /// item when no issue is linked. It is not scored and is never a failure.
+    Skipped(String),
     CouldNotRun(String),
 }
 
@@ -198,16 +207,23 @@ fn as_f64(n: usize) -> f64 {
 }
 
 /// The weighted mean of every lens's own score, weighted by each lens's own
-/// `weight`, or `None` when any lens could not run, or when there is no
-/// lens at all: a could-not-run lens has no score to weigh in, an empty set
-/// has nothing to score, and either way the review was never actually
-/// scored against a threshold. The sole source of this formula;
-/// [`decide`] and a review run's own reporting both call it rather than
-/// each keeping their own copy.
+/// `weight`, or `None` when any lens could not run, or when no lens was
+/// scored at all. A skipped lens has no score to weigh in: it needs an input
+/// the pull request does not have, so it is left out entirely. A could-not-run
+/// lens has no score either, and it still makes the mean `None`: a lens that
+/// should have run did not. An empty set, or one where every lens was skipped,
+/// has nothing to score. The sole source of this formula; [`decide`] and a
+/// review run's own reporting both call it rather than each keeping their own
+/// copy.
 #[must_use]
 pub fn weighted_mean(lenses: &[(&Lens, LensVerdict)]) -> Option<f64> {
-    if lenses.is_empty()
-        || lenses
+    let scored: Vec<(&Lens, &LensVerdict)> = lenses
+        .iter()
+        .map(|(lens, verdict)| (*lens, verdict))
+        .filter(|(_, verdict)| !matches!(verdict, LensVerdict::Skipped(_)))
+        .collect();
+    if scored.is_empty()
+        || scored
             .iter()
             .any(|(_, verdict)| matches!(verdict, LensVerdict::CouldNotRun(_)))
     {
@@ -216,10 +232,12 @@ pub fn weighted_mean(lenses: &[(&Lens, LensVerdict)]) -> Option<f64> {
 
     let mut weighted_sum = 0.0;
     let mut weight_total = 0.0;
-    for (lens, verdict) in lenses {
+    for (lens, verdict) in scored {
         let score = match verdict {
             LensVerdict::Pass { score } | LensVerdict::Fail { score, .. } => *score,
-            LensVerdict::CouldNotRun(_) => unreachable!("could-not-run lenses returned above"),
+            LensVerdict::Skipped(_) | LensVerdict::CouldNotRun(_) => {
+                unreachable!("only scored lenses reach this loop")
+            }
         };
         weighted_sum += lens.weight * score;
         weight_total += lens.weight;
@@ -233,14 +251,15 @@ pub fn weighted_mean(lenses: &[(&Lens, LensVerdict)]) -> Option<f64> {
 
 /// Decides the whole review from every lens's verdict.
 ///
-/// No selected lens, or any lens still could-not-run, makes the whole review
-/// [`Verdict::CouldNotRun`], whatever the others say: a could-not-run lens
-/// is never folded into a pass. Otherwise, any lens that failed, or
-/// [`weighted_mean`] of the lens scores under `threshold`, is
-/// [`Verdict::Fail`]. A weighted mean equal to `threshold` still passes,
-/// when nothing else fails. A weighted mean that is not finite, or a NaN
-/// threshold, fails, so a bad setting never passes a review. Otherwise the
-/// review passes.
+/// A skipped lens is left out of the decision, so the verdict comes only from
+/// the lenses that ran. No selected lens, no lens that ran at all, or any lens
+/// still could-not-run, makes the whole review [`Verdict::CouldNotRun`],
+/// whatever the others say: a could-not-run lens is never folded into a pass.
+/// Otherwise, any lens that failed, or [`weighted_mean`] of the lens scores
+/// under `threshold`, is [`Verdict::Fail`]. A weighted mean equal to
+/// `threshold` still passes, when nothing else fails. A weighted mean that is
+/// not finite, or a NaN threshold, fails, so a bad setting never passes a
+/// review. Otherwise the review passes.
 #[must_use]
 pub fn decide(lenses: &[(&Lens, LensVerdict)], threshold: f64) -> Verdict {
     let Some(mean) = weighted_mean(lenses) else {
@@ -648,6 +667,78 @@ mod tests {
                     blockers: 1,
                 },
             ),
+            (
+                &lens_b,
+                LensVerdict::CouldNotRun("no reviewer answered".to_string()),
+            ),
+        ];
+        assert_eq!(decide(&lenses, 0.7), Verdict::CouldNotRun);
+    }
+
+    /// A skipped lens has no score to weigh in: the verdict comes from the
+    /// lenses that ran.
+    #[test]
+    fn a_skipped_lens_is_left_out_of_the_score_and_the_verdict() {
+        let mut lens_a = test_lens();
+        lens_a.weight = 1.0;
+        let mut lens_b = test_lens();
+        lens_b.name = "security".to_string();
+        lens_b.weight = 3.0;
+        let lenses: Vec<(&Lens, LensVerdict)> = vec![
+            (
+                &lens_a,
+                LensVerdict::Skipped(
+                    "work-item: no issue is linked: add an Issue line".to_string(),
+                ),
+            ),
+            (&lens_b, LensVerdict::Pass { score: 0.8 }),
+        ];
+        let mean = weighted_mean(&lenses).expect("the lens that ran has a score");
+        assert!((mean - 0.8).abs() < 1e-9, "{mean}");
+        assert_eq!(decide(&lenses, 0.7), Verdict::Pass);
+    }
+
+    #[test]
+    fn a_skipped_lens_does_not_hide_a_failed_lens() {
+        let mut lens_a = test_lens();
+        lens_a.weight = 1.0;
+        let mut lens_b = test_lens();
+        lens_b.name = "security".to_string();
+        let lenses: Vec<(&Lens, LensVerdict)> = vec![
+            (&lens_a, LensVerdict::Skipped("no work item".to_string())),
+            (
+                &lens_b,
+                LensVerdict::Fail {
+                    score: 0.2,
+                    blockers: 1,
+                },
+            ),
+        ];
+        assert_eq!(weighted_mean(&lenses), Some(0.2));
+        assert_eq!(decide(&lenses, 0.7), Verdict::Fail);
+    }
+
+    #[test]
+    fn a_review_whose_lenses_all_skipped_could_not_run() {
+        let lens_a = test_lens();
+        let mut lens_b = test_lens();
+        lens_b.name = "security".to_string();
+        let lenses: Vec<(&Lens, LensVerdict)> = vec![
+            (&lens_a, LensVerdict::Skipped("no work item".to_string())),
+            (&lens_b, LensVerdict::Skipped("no work item".to_string())),
+        ];
+        assert_eq!(weighted_mean(&lenses), None);
+        assert_eq!(decide(&lenses, 0.0), Verdict::CouldNotRun);
+    }
+
+    #[test]
+    fn a_could_not_run_lens_still_wins_over_a_skipped_lens() {
+        let mut lens_a = test_lens();
+        lens_a.weight = 1.0;
+        let mut lens_b = test_lens();
+        lens_b.name = "security".to_string();
+        let lenses: Vec<(&Lens, LensVerdict)> = vec![
+            (&lens_a, LensVerdict::Skipped("no work item".to_string())),
             (
                 &lens_b,
                 LensVerdict::CouldNotRun("no reviewer answered".to_string()),

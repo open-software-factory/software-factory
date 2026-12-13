@@ -212,6 +212,27 @@ fn review_repo_with_lens(name: &str, osf_toml: &str, lens: &str, lens_toml: &str
     repo
 }
 
+/// [`review_repo_with_active_lenses`], with the spec and acceptance lens
+/// carrying its shipped `context` list, so it needs the work item, and one
+/// other always-on lens that needs nothing but the change.
+#[cfg(unix)]
+fn review_repo_with_spec_and_correctness_lenses(name: &str, osf_toml: &str) -> TempRepo {
+    let repo = TempRepo::new(name);
+    write_active_lenses_to(&repo.dir, &["correctness"]);
+    repo.write(
+        ".osf/review-lenses/spec-and-acceptance.toml",
+        include_str!("../defaults/review-lenses/spec-and-acceptance.toml"),
+    );
+    repo.write("osf.toml", osf_toml);
+    repo.write("src/lib.rs", "fn one() {}\nfn broken() {}\n");
+    repo.write("README.md", "base\n");
+    repo.commit("base");
+    repo.track_origin_main();
+    repo.write("README.md", "base\nplus a change to review\n");
+    repo.commit(BUILT_BY_UNUSED_FAMILY);
+    repo
+}
+
 /// [`review_repo_with`], with each of `links` committed in the base commit as a
 /// symbolic link named by the first item and pointing at the second.
 #[cfg(unix)]
@@ -5179,6 +5200,80 @@ fn a_lens_whose_context_cannot_be_built_still_gets_a_could_not_run_event() {
     assert!(
         reason.contains("no work item was given"),
         "the reason names the missing work item: {reason}"
+    );
+}
+
+/// A pull request that links no issue skips the spec and acceptance lens,
+/// still reviews every other lens, and passes on the lenses that ran.
+#[test]
+#[cfg(unix)]
+fn a_pull_request_with_no_linked_issue_skips_the_spec_lens_and_passes_the_rest() {
+    let answers = TempDir::new("review-run-no-issue-answers");
+    write_lens_answers(&answers, &["correctness"]);
+    let body = format!(
+        "{LENS_FROM_STDIN}\
+         cat '{answers}/'\"$lens\"'.json'\n",
+        answers = answers.display()
+    );
+    let fakes = Fakes::new("", &[("opencode", Fake::Script(body))]);
+    let repo = review_repo_with_spec_and_correctness_lenses(
+        "no-linked-issue",
+        &fakes.osf_toml_with_qwen_opencode(),
+    );
+    let inputs = TempDir::new("review-run-no-issue-inputs");
+    let work_item = inputs.join("work-item.json");
+    std::fs::write(
+        &work_item,
+        serde_json::json!({
+            "missing": "no issue is linked: add an Issue line that names the issue this pull request is for",
+            "linked": false,
+        })
+        .to_string(),
+    )
+    .expect("work item writes");
+    let home = common::isolated_home("review-run-no-linked-issue");
+    let output = fakes.run(
+        &repo.dir,
+        &home,
+        &[
+            "review",
+            "run",
+            "--base",
+            "origin/main",
+            "--work-item",
+            &work_item.to_string_lossy(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout_of(&output),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = stdout_of(&output);
+    assert!(stdout.contains("correctness: pass"), "{stdout}");
+    assert!(
+        stdout.contains("spec-and-acceptance: skipped: work-item: no issue is linked"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("verdict: pass"), "{stdout}");
+    let events = journal_review_answers(&home);
+    let spec: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|event| event["lens"] == "spec-and-acceptance")
+        .collect();
+    assert!(
+        !spec.is_empty(),
+        "the skipped lens is journaled: {events:?}"
+    );
+    for event in spec {
+        assert_eq!(event["result"], "skipped", "{event}");
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| event["lens"] == "correctness" && event["result"] == "answered"),
+        "{events:?}"
     );
 }
 

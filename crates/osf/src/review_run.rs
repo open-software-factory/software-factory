@@ -350,6 +350,11 @@ pub struct LensRun {
     pub lens: String,
     /// Why this lens's metadata could not be built, when it could not.
     pub context_error: Option<String>,
+    /// Why this lens was skipped before it started, when it was: it needs an
+    /// input the pull request does not have, such as a work item when no issue
+    /// is linked. A skipped lens is not scored and is never a failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_skipped: Option<String>,
     pub attempts: Vec<Attempt>,
 }
 
@@ -668,6 +673,7 @@ fn run_lens(
     let mut run = LensRun {
         lens: lens.name.clone(),
         context_error: None,
+        context_skipped: None,
         attempts: Vec::new(),
     };
     if Instant::now() >= deadline {
@@ -677,7 +683,10 @@ fn run_lens(
     match CleanCopy::create_read_only(req.root) {
         Err(reason) => run.context_error = Some(reason),
         Ok(copy) => match review_context::build(lens, sources) {
-            Err(reason) => run.context_error = Some(reason),
+            Err(error) if error.skipped() => {
+                run.context_skipped = Some(error.reason().to_string());
+            }
+            Err(error) => run.context_error = Some(error.reason().to_string()),
             Ok(metadata) => {
                 let file = change.file().to_string_lossy().into_owned();
                 let prompt = review_prompt::render(&setup.prompt, lens, &metadata, &file);
@@ -706,6 +715,7 @@ fn could_not_run_lens(lens: &Lens, reason: String) -> LensRun {
     LensRun {
         lens: lens.name.clone(),
         context_error: None,
+        context_skipped: None,
         attempts: vec![Attempt {
             result: "could-not-run".to_string(),
             reason: Some(reason),
@@ -777,6 +787,7 @@ fn lens_records(lenses: &[&Lens], context_error: Option<&str>) -> Vec<LensRun> {
         .map(|lens| LensRun {
             lens: lens.name.clone(),
             context_error: context_error.map(ToString::to_string),
+            context_skipped: None,
             attempts: Vec::new(),
         })
         .collect()
@@ -837,14 +848,17 @@ fn run_reviewer_with(
     run
 }
 
-/// Passes every reason and context error in `run` through the secret
-/// redaction, whatever made it: a limit, a panic, a context error or a
-/// reviewer failure. The reasons are built from fixed wording and osf's own
-/// names, so this removes nothing in the ordinary case.
+/// Passes every reason, context error and skip reason in `run` through the
+/// secret redaction, whatever made it: a limit, a panic, a context error, a
+/// skipped lens or a reviewer failure. The reasons are built from fixed
+/// wording and osf's own names, so this removes nothing in the ordinary case.
 fn scrub_run(req: &Request, run: &mut ReviewerRun) {
     for lens in &mut run.lenses {
         if let Some(error) = &mut lens.context_error {
             *error = redact_reviewer_text(req.root, req.config_root, error);
+        }
+        if let Some(reason) = &mut lens.context_skipped {
+            *reason = redact_reviewer_text(req.root, req.config_root, reason);
         }
         for attempt in &mut lens.attempts {
             if let Some(reason) = &mut attempt.reason {
@@ -1592,6 +1606,7 @@ fn judge_lens(
 ) -> (LensVerdict, Vec<Judged>, bool, Vec<String>) {
     let mut judged: Vec<Judged> = Vec::new();
     let mut context_error: Option<String> = None;
+    let mut context_skipped: Option<String> = None;
     let mut ran: Vec<(&Reviewer, Vec<Judged>)> = Vec::new();
     let mut others: Vec<Other> = Vec::new();
     let mut last_resort: Vec<&Reviewer> = Vec::new();
@@ -1611,7 +1626,13 @@ fn judge_lens(
             refused,
             lens,
         };
-        let attempts = judge_reviewer(&ctx, reviewer, &mut judged, &mut context_error);
+        let attempts = judge_reviewer(
+            &ctx,
+            reviewer,
+            &mut judged,
+            &mut context_error,
+            &mut context_skipped,
+        );
         let reasons: Vec<String> = match &attempts {
             Some(attempts) => attempts
                 .iter()
@@ -1647,7 +1668,11 @@ fn judge_lens(
         &mut ran,
         &mut judged,
         &mut context_error,
+        &mut context_skipped,
     );
+    if let Some(verdict) = skipped_verdict(context_skipped.as_deref(), &judged, &ran) {
+        return (verdict, judged, false, lens_notes);
+    }
     if let Some(reason) = context_error {
         return (LensVerdict::CouldNotRun(reason), judged, false, lens_notes);
     }
@@ -1676,6 +1701,22 @@ fn judge_lens(
     (verdict, judged, interim, lens_notes)
 }
 
+/// The verdict for a lens whose required input is absent, such as a work item
+/// when the pull request links no issue: skipped, with the reason, unless a
+/// reviewer somehow answered it anyway.
+fn skipped_verdict(
+    context_skipped: Option<&str>,
+    judged: &[Judged],
+    ran: &[(&Reviewer, Vec<Judged>)],
+) -> Option<LensVerdict> {
+    let reason = context_skipped?;
+    let answered = judged.iter().any(|a| a.lens_answer.answer.is_some())
+        || ran
+            .iter()
+            .any(|(_, attempts)| attempts.iter().any(|a| a.lens_answer.answer.is_some()));
+    (!answered).then(|| LensVerdict::Skipped(reason.to_string()))
+}
+
 /// What judging one lens reads: the run's request, the saved runs, the
 /// reviewers refused at binding, and the lens.
 struct LensCtx<'a> {
@@ -1696,6 +1737,7 @@ fn settle_last_resort<'a>(
     ran: &mut Vec<(&'a Reviewer, Vec<Judged>)>,
     judged: &mut Vec<Judged>,
     context_error: &mut Option<String>,
+    context_skipped: &mut Option<String>,
 ) -> Vec<String> {
     let mut lens_notes: Vec<String> = Vec::new();
     if last_resort.is_empty() {
@@ -1730,7 +1772,7 @@ fn settle_last_resort<'a>(
             }
             Ok(evidence) => {
                 let mut scratch = Vec::new();
-                match judge_reviewer(ctx, reviewer, &mut scratch, context_error) {
+                match judge_reviewer(ctx, reviewer, &mut scratch, context_error, context_skipped) {
                     Some(attempts) => {
                         let proof = if evidence.is_empty() {
                             "no reviewer of another family is configured".to_string()
@@ -1759,6 +1801,7 @@ fn judge_reviewer(
     reviewer: &Reviewer,
     judged: &mut Vec<Judged>,
     context_error: &mut Option<String>,
+    context_skipped: &mut Option<String>,
 ) -> Option<Vec<Judged>> {
     let LensCtx {
         req,
@@ -1785,6 +1828,12 @@ fn judge_reviewer(
         return None;
     }
     match lens_run {
+        Some(run) if run.context_skipped.is_some() => {
+            let reason = run.context_skipped.clone().unwrap_or_default();
+            judged.push(Judged::missing(reviewer, "skipped", reason.clone()));
+            *context_skipped = context_skipped.take().or(Some(reason));
+            None
+        }
         Some(run) if run.context_error.is_some() => {
             let reason = run.context_error.clone().unwrap_or_default();
             judged.push(Judged::missing(reviewer, "could-not-run", reason.clone()));
@@ -1963,6 +2012,7 @@ fn verdict_label(verdict: &LensVerdict, interim: bool) -> String {
         LensVerdict::Fail { score, blockers } => {
             format!("fail (score {score:.2}, {blockers} blocker(s){interim})")
         }
+        LensVerdict::Skipped(reason) => format!("skipped: {reason}"),
         LensVerdict::CouldNotRun(reason) => format!("could-not-run: {reason}"),
     }
 }
@@ -2043,6 +2093,7 @@ mod tests {
         LensRun {
             lens: "correctness".to_string(),
             context_error: context_error.map(str::to_string),
+            context_skipped: None,
             attempts: results
                 .iter()
                 .map(|r| Attempt {
@@ -2099,6 +2150,7 @@ mod tests {
             lenses: vec![LensRun {
                 lens: "correctness".to_string(),
                 context_error: None,
+                context_skipped: None,
                 attempts: vec![Attempt {
                     result: "could-not-run".to_string(),
                     reason: Some("timed out".to_string()),
@@ -2313,6 +2365,7 @@ mod tests {
         LensRun {
             lens: lens.name.clone(),
             context_error: None,
+            context_skipped: None,
             attempts: vec![Attempt {
                 result: "answered".to_string(),
                 reason: None,
@@ -2378,6 +2431,7 @@ mod tests {
                 LensRun {
                     lens: "x".to_string(),
                     context_error: Some(format!("cannot build context {secret}")),
+                    context_skipped: None,
                     attempts: Vec::new(),
                 },
             ],
