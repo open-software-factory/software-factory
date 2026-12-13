@@ -381,6 +381,31 @@ no quorum or with no reviewer answering, posts a comment and never an
 approval. The posted event and the exit code of `osf review run` and
 `osf review reduce` come from the same verdict.
 
+### How the review result is shown
+
+`osf review run` and `osf review reduce` print one block per lens, then
+the run's verdict line. A block starts with a marker and the status word,
+such as `✅ pass`, `❌ fail`, `⚠️ could-not-run` or `⏭️ skipped`, then names
+the lens, what it checked, every reviewer that took part and the reason the
+lens was skipped, could not run or failed. The reason is empty on a pass. A
+lens with several reviewers is one block, with the reviewers listed
+together.
+
+`--post-to` writes the same result as a Markdown table with the columns
+Status, Lens, What it checked, Reviewer / model and Reason. The status cell
+holds the marker and the word, so the table reads without colour and for a
+screen reader. One lens is one row; its reviewers share the Reviewer /
+model cell, one per line. Every cell stays on one line and every pipe is
+escaped, so the table is valid in a review body and in a comment. A reason
+reaches the table only after the same redaction every other reviewer text
+goes through.
+
+The table and the block are renderings only. The journal's `review-answer`
+and `review-decision` events keep the same fields, and the exit code and
+the posted event still come from the reducer's verdict. The table does not
+list each reviewer's findings, criterion scores or transcript; those stay
+in the review comments, the journal and the run file `--out` writes.
+
 When a reviewer's command exits with an error, `osf` reads what the command
 printed to standard output and standard error. It puts only a fixed
 category in the reason, with the exit code and the seconds it ran, such as

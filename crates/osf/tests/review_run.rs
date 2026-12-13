@@ -4338,6 +4338,35 @@ fn a_saved_run_with_too_many_attempts_is_refused_at_reduce() {
     );
 }
 
+/// A reviewer-written reason reaches the summary table only after the same
+/// redaction every other reviewer text goes through.
+#[test]
+#[cfg(unix)]
+fn a_reason_in_the_summary_table_is_redacted() {
+    let secret = common::fake_provider_key("sk-");
+    let reason = format!("the provider rejected {secret} and stopped");
+    let mut attempt = attempt_value(1, false, None);
+    let fields = attempt.as_object_mut().expect("an attempt is an object");
+    fields.insert("result".to_string(), serde_json::json!("could-not-run"));
+    fields.insert("reason".to_string(), serde_json::json!(reason));
+    let attempts = vec![attempt.clone(), attempt.clone(), attempt];
+    let (output, _home) = reduce_files(
+        "reason-redacted",
+        &["codex"],
+        &[("a", "codex.json", saved_run_value("codex", &attempts))],
+        &[],
+        &[],
+    );
+    let stdout = stdout_of(&output);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    assert!(
+        !stdout.contains(&secret),
+        "the summary table leaked the secret: {stdout}"
+    );
+    assert!(stdout.contains("⚠️ could-not-run"), "{stdout}");
+    assert!(stdout.contains("[redacted by "), "{stdout}");
+}
+
 /// The code host's token is removed from a saved finding at reduce, even when
 /// the saved text is no pattern a scan would catch.
 #[test]

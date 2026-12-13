@@ -2,7 +2,7 @@ use osf::pr_status::GhClient;
 use osf::{
     agents, answer, assets, changeset_risk, changeset_tests, check, checkpoint, config, exclude,
     forge, git, githooks, github, hook, journal, lints, pr_status, pr_tree, reducer, review,
-    review_run, reviewers, scan, section, verify,
+    review_run, review_table, reviewers, scan, section, verify,
 };
 
 use clap::parser::ValueSource;
@@ -2404,9 +2404,8 @@ fn finish_review(
     count_rounds: bool,
     config_root: &Path,
 ) -> u8 {
-    for line in &outcome.lines {
-        println!("{line}");
-    }
+    print!("{}", review_table::terminal(&outcome.rows));
+    println!("{}", outcome.verdict_line);
     for note in &outcome.notes {
         println!("note: {note}");
     }
@@ -2693,10 +2692,14 @@ fn review_findings_for_post(findings: &[review_run::KeptFinding]) -> Vec<review:
         .collect()
 }
 
-/// The review's summary body for a posted review: one line per lens, then
-/// the run's own verdict line, exactly as printed to standard output.
+/// The review's summary body for a posted review: a Markdown table with one
+/// row per lens, then the run's own verdict line.
 fn review_run_summary(outcome: &review_run::RunOutcome) -> String {
-    let mut summary = format!("osf review run\n\n{}", outcome.lines.join("\n"));
+    let mut summary = format!(
+        "osf review run\n\n{}",
+        review_table::markdown(&outcome.rows)
+    );
+    let _ = write!(summary, "\n{}\n", outcome.verdict_line);
     for note in &outcome.notes {
         let _ = write!(summary, "\nnote: {note}");
     }
