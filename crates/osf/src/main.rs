@@ -1,8 +1,8 @@
 use osf::pr_status::GhClient;
 use osf::{
-    agents, answer, assets, changeset_risk, changeset_tests, check, checkpoint, config, exclude,
-    forge, git, githooks, github, hook, journal, lints, pr_status, pr_tree, reducer, review,
-    review_run, reviewers, scan, section, verify,
+    adopt, agents, answer, assets, changeset_risk, changeset_tests, check, checkpoint, config,
+    exclude, forge, git, githooks, github, hook, journal, lints, pr_status, pr_tree, reducer,
+    review, review_run, reviewers, scan, section, verify,
 };
 
 use clap::parser::ValueSource;
@@ -141,6 +141,9 @@ enum Command {
         #[command(subcommand)]
         action: AgentsAction,
     },
+    /// Adopt the factory's files into this repository, or check an adoption.
+    #[command(args_conflicts_with_subcommands = true)]
+    Adopt(AdoptArgs),
     /// Report whether this repository and machine are set up correctly. Read-only.
     Doctor(DoctorArgs),
     /// Work with a code host through the forge interface.
@@ -290,6 +293,46 @@ struct HooksInstallArgs {
     /// The folder the agents' settings go under, such as a home directory.
     #[arg(long, requires = "agents")]
     root: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct AdoptArgs {
+    #[command(subcommand)]
+    action: Option<AdoptAction>,
+    #[command(flatten)]
+    apply: AdoptApplyArgs,
+}
+
+#[derive(Subcommand)]
+enum AdoptAction {
+    /// Report missing, outdated and adopter-modified components. Read-only.
+    Check(AdoptCheckArgs),
+}
+
+#[derive(Args)]
+struct AdoptApplyArgs {
+    /// Print the planned changes without writing anything.
+    #[arg(long)]
+    dry_run: bool,
+    /// Act on these components only, comma-separated.
+    #[arg(long, value_delimiter = ',', value_name = "COMPONENT")]
+    component: Vec<String>,
+    /// Pin this factory ref instead of the ref this osf was built from.
+    #[arg(long, value_name = "REF")]
+    factory: Option<String>,
+    /// Replace a file that has no osf marker.
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct AdoptCheckArgs {
+    /// Check these components only, comma-separated.
+    #[arg(long, value_delimiter = ',', value_name = "COMPONENT")]
+    component: Vec<String>,
+    /// Check against this factory ref instead of the one in the manifest.
+    #[arg(long, value_name = "REF")]
+    factory: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -1027,11 +1070,160 @@ fn main() -> ExitCode {
         Command::Agents {
             action: AgentsAction::List(args),
         } => agents_list_cmd(args),
+        Command::Adopt(args) => adopt_cmd(args),
         Command::Doctor(args) => doctor_cmd(args, cli.config.as_deref()),
         Command::Forge { action } => forge_cmd(action),
         Command::WorkTracker { action } => work_tracker_cmd(action),
         Command::Work { action } => work_cmd(action),
         Command::Attention(args) => attention_cmd(args),
+    }
+}
+
+fn adopt_cmd(args: &AdoptArgs) -> ExitCode {
+    match &args.action {
+        Some(AdoptAction::Check(check)) => adopt_check_cmd(check),
+        None => adopt_apply_cmd(&args.apply),
+    }
+}
+
+fn adopt_apply_cmd(args: &AdoptApplyArgs) -> ExitCode {
+    let options = adopt::Options {
+        factory_ref: args.factory.clone(),
+        components: args.component.clone(),
+        dry_run: args.dry_run,
+        force: args.force,
+    };
+    match adopt::apply(Path::new("."), &options) {
+        Ok(report) => {
+            print_adopt_warnings("osf adopt", &report.warnings);
+            println!(
+                "osf adopt: factory {}@{}",
+                adopt::FACTORY_REPOSITORY,
+                report.factory_ref
+            );
+            print_adopt_components("osf adopt", &report.components, args.dry_run);
+            print_adopt_gaps("osf adopt", &report.gaps);
+            if report.refused {
+                eprintln!(
+                    "osf adopt: refused: a file above is present-unmanaged; pass --force to replace it. Nothing was written."
+                );
+                return ExitCode::from(1);
+            }
+            if args.dry_run {
+                if report.manifest_change.changed() {
+                    println!("osf adopt: would write {}", adopt::MANIFEST_PATH);
+                }
+                println!("osf adopt: dry run; nothing written");
+            } else if report.manifest_change.wrote() {
+                println!("osf adopt: wrote {}", adopt::MANIFEST_PATH);
+            }
+            if !report.changed {
+                if report
+                    .gaps
+                    .iter()
+                    .any(|gap| gap.component != adopt::LANGUAGE_TASKS_COMPONENT)
+                {
+                    println!("osf adopt: no component was written; the gaps above remain");
+                } else {
+                    println!("osf adopt: already current; nothing to do");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("osf adopt: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn adopt_check_cmd(args: &AdoptCheckArgs) -> ExitCode {
+    let options = adopt::Options {
+        factory_ref: args.factory.clone(),
+        components: args.component.clone(),
+        dry_run: false,
+        force: false,
+    };
+    match adopt::check(Path::new("."), &options) {
+        Ok(report) => {
+            print_adopt_warnings("osf adopt check", &report.warnings);
+            println!(
+                "osf adopt check: factory {}@{}",
+                adopt::FACTORY_REPOSITORY,
+                report.factory_ref
+            );
+            println!(
+                "osf adopt check: manifest: {}",
+                manifest_state_label(&report.manifest)
+            );
+            print_adopt_components("osf adopt check", &report.components, false);
+            print_adopt_gaps("osf adopt check", &report.gaps);
+            if report.failed {
+                eprintln!("osf adopt check: drift found; run `osf adopt`");
+                ExitCode::from(1)
+            } else {
+                println!("osf adopt check: current");
+                ExitCode::SUCCESS
+            }
+        }
+        Err(error) => {
+            eprintln!("osf adopt check: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn manifest_state_label(state: &adopt::ManifestState) -> String {
+    match state {
+        adopt::ManifestState::Current => "current".to_string(),
+        adopt::ManifestState::Missing => "missing; run `osf adopt`".to_string(),
+        adopt::ManifestState::Invalid(detail) => format!("invalid: {detail}"),
+        adopt::ManifestState::Drift(detail) => format!("drift: {detail}"),
+        adopt::ManifestState::Unsupported(detail) => format!("unsupported: {detail}"),
+    }
+}
+
+fn print_adopt_components(prefix: &str, components: &[adopt::ComponentReport], dry_run: bool) {
+    for component in components {
+        println!(
+            "{prefix}: {}: {}",
+            component.id,
+            adopt_state_label(component.state, dry_run)
+        );
+        if let Some(detail) = &component.detail {
+            println!("{prefix}:   {detail}");
+        }
+        for file in &component.files {
+            let action = adopt_state_label(file.state, dry_run);
+            match &file.detail {
+                Some(detail) => println!("{prefix}:   {}: {action} ({detail})", file.path),
+                None => println!("{prefix}:   {}: {action}", file.path),
+            }
+        }
+    }
+}
+
+fn adopt_state_label(state: adopt::State, dry_run: bool) -> &'static str {
+    if dry_run {
+        match state {
+            adopt::State::Created => "would create",
+            adopt::State::Updated => "would update",
+            other => other.label(),
+        }
+    } else {
+        state.label()
+    }
+}
+
+fn print_adopt_warnings(prefix: &str, warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("{prefix}: warning: {warning}");
+    }
+}
+
+fn print_adopt_gaps(prefix: &str, gaps: &[adopt::Gap]) {
+    for gap in gaps {
+        eprintln!("{prefix}: gap {}: {}", gap.component, gap.detail);
     }
 }
 
