@@ -655,6 +655,26 @@ To use a newer image, open a pull request that changes the digest in
 the `devcontainer image` workflow run for the commit you want. The change
 is reviewed like any other workflow change.
 
+The one image serves both the development container and the review check, so
+one review pulls it four times: the build job, each enabled reviewer job, and
+the final job. It carries the pinned Rust toolchain, Node, every coding agent
+the agent list enables, the three built writing-check plugins, the Python
+skill tools, moon, gh, git-town, actionlint, kache, the third-party skills
+and the hooks. The reviewer CLIs run from it, and the rest is what a
+developer needs.
+
+The image must not carry a build tree. A Docker layer keeps every file a step
+wrote, even after a later step deletes it, so the osf release build and the
+pnpm workspace build each install their output and delete the tree in one
+RUN. The image then holds `/opt/factory/bin/osf` and `/opt/factory/plugins/`,
+not the `target/` and `node_modules/` trees behind them.
+`crates/osf/tests/devcontainer_dockerfile.rs` fails if a later change splits a
+build from its cleanup, and `.devcontainer/tests/image-clean.sh` checks both
+trees are absent in the built image. Beyond what the review path needs, the
+image keeps the Python skill tools that only `osf lint skill` uses, the
+`rustfmt` and `clippy` components, moon, gh, git-town and actionlint. A
+reviewer-only image would drop those; it is not part of this change.
+
 Each step that runs `osf` in a container goes through `docker run` against
 that image. Each docker run gets its own fresh, disposable container. The
 `build` job mounts the pinned osf checkout, `osf-src`, read-only, and
