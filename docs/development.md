@@ -1098,6 +1098,29 @@ wraps the check for several watched repositories is not decided here. The
 environment secrets above live in the repository that holds the calling
 workflow.
 
+## PR Doctor
+
+PR Doctor is a separate reusable workflow, `.github/workflows/pr-doctor.yml`.
+The design is `docs/architecture/pr-doctor.md`. A caller may use it without the
+review check, and the review check without it.
+
+This slice is read-only. The command reads one pull request and prints its
+blockers and the next action, as text or JSON:
+
+```sh
+osf pr doctor plan --pr <number> --repo <owner/name>
+```
+
+It never calls a model and never writes. The plan job uses the factory repository
+and the pinned factory SHA inputs, and the runner input. The builder app id and
+the pass cap inputs are declared now for the run slice. The plan job does not
+mint the builder token.
+
+Adopters copy `pr-doctor.yml` and pin the factory SHA by hand. osf has no adopt
+or sync command yet. Re-running adoption therefore does not update the workflow
+or the command. `docs/architecture/pr-doctor.md` records the gap and the
+follow-up.
+
 ## The adoption mode
 
 The `adoption_mode` key in `osf.toml` says how osf is placed in an

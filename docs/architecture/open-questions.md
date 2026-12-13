@@ -41,6 +41,7 @@ See [../research/ahp-acp-architecture-direction.md](../research/ahp-acp-architec
 - How an organisation adopts the factory from nothing, and whether that differs between the factory as its own repository and the factory vendored into one repository.
 - Which work-tracker an adopter brings first.
 - How the factory detects that a full set of green deterministic checks covered less than the requirement.
+- How an adopt or sync command updates a workflow an adopter already copied, such as pr-doctor.yml, and the pinned factory SHA. The update must not leave a second copy to drift.
 
 ## The evidence ledger
 

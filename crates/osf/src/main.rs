@@ -1,8 +1,8 @@
 use osf::pr_status::GhClient;
 use osf::{
     agents, answer, assets, changeset_risk, changeset_tests, check, checkpoint, config, exclude,
-    forge, git, githooks, github, hook, journal, lints, pr_status, pr_tree, reducer, review,
-    review_run, reviewers, scan, section, verify,
+    forge, git, githooks, github, hook, journal, lints, pr_doctor, pr_status, pr_tree, reducer,
+    review, review_run, reviewers, scan, section, verify,
 };
 
 use clap::parser::ValueSource;
@@ -341,6 +341,46 @@ enum PrAction {
         #[command(subcommand)]
         action: TreeAction,
     },
+    /// Read what blocks a pull request and print the next action. Read-only.
+    Doctor {
+        #[command(subcommand)]
+        action: PrDoctorAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum PrDoctorAction {
+    /// Read the pull request, its checks, its review threads and its
+    /// mergeability, then print the plan. This slice reads only.
+    Plan(PrDoctorPlanArgs),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum PrDoctorFormat {
+    Text,
+    Json,
+}
+
+#[derive(Args)]
+struct PrDoctorPlanArgs {
+    /// The pull request number.
+    #[arg(long)]
+    pr: u64,
+    /// The repository, as owner/name. Defaults to the origin remote.
+    #[arg(long)]
+    repo: Option<String>,
+    /// How to print the plan.
+    #[arg(long, value_enum, default_value_t = PrDoctorFormat::Text)]
+    format: PrDoctorFormat,
+    /// A file holding the pull request view JSON, instead of fetching it.
+    #[arg(long, requires_all = ["checks_json", "threads_json"])]
+    pr_json: Option<PathBuf>,
+    /// A file holding the checks JSON, instead of fetching it.
+    #[arg(long, requires = "pr_json")]
+    checks_json: Option<PathBuf>,
+    /// A file holding the review-threads JSON, instead of fetching it.
+    #[arg(long, requires = "pr_json")]
+    threads_json: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -1253,7 +1293,80 @@ fn pr_cmd(action: &PrAction) -> ExitCode {
         PrAction::Tree {
             action: TreeAction::Render(args),
         } => pr_tree_render_cmd(args),
+        PrAction::Doctor {
+            action: PrDoctorAction::Plan(args),
+        } => pr_doctor_plan_cmd(args),
     }
+}
+
+fn pr_doctor_plan_cmd(args: &PrDoctorPlanArgs) -> ExitCode {
+    let repo = match &args.repo {
+        Some(repo) => repo.clone(),
+        None => match osf::git::remote(Path::new(".")) {
+            Ok(origin) => format!("{}/{}", origin.owner, origin.name),
+            Err(error) => {
+                eprintln!("osf pr doctor plan: cannot read the origin remote: {error}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    let pr = args.pr.to_string();
+    let reads = match (&args.pr_json, &args.checks_json, &args.threads_json) {
+        (Some(pr_json), Some(checks_json), Some(threads_json)) => {
+            let read = |path: &PathBuf| {
+                std::fs::read_to_string(path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))
+            };
+            let pr_json = match read(pr_json) {
+                Ok(text) => text,
+                Err(error) => {
+                    eprintln!("osf pr doctor plan: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let checks_json = match read(checks_json) {
+                Ok(text) => text,
+                Err(error) => {
+                    eprintln!("osf pr doctor plan: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let threads_json = match read(threads_json) {
+                Ok(text) => text,
+                Err(error) => {
+                    eprintln!("osf pr doctor plan: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            pr_doctor::read_from_json(&repo, &pr, &pr_json, &checks_json, &threads_json)
+        }
+        (None, None, None) => pr_doctor::read(&github::RealGh, &repo, &pr),
+        _ => {
+            eprintln!(
+                "osf pr doctor plan: pass --pr-json, --checks-json and --threads-json together"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let reads = match reads {
+        Ok(reads) => reads,
+        Err(error) => {
+            eprintln!("osf pr doctor plan: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let plan = pr_doctor::plan(&reads);
+    match args.format {
+        PrDoctorFormat::Text => print!("{}", pr_doctor::render_text(&plan)),
+        PrDoctorFormat::Json => match serde_json::to_string_pretty(&plan) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("osf pr doctor plan: cannot print the plan: {error}");
+                return ExitCode::from(2);
+            }
+        },
+    }
+    ExitCode::SUCCESS
 }
 
 /// One agent's row in `osf agents list`.

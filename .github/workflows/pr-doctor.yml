@@ -1,0 +1,234 @@
+name: pr doctor
+
+# A reusable workflow: PR Doctor, for osf's own repository and for any
+# repository an adopter's factory repo watches. Read
+# docs/architecture/pr-doctor.md for the command surface, the workflow
+# boundary, the triggers and the safeguards.
+#
+# This slice is plan only. The job reads the pull request, its checks, its
+# unresolved review threads and its mergeability, then prints the blockers and
+# the next action. It never mints the builder app token, starts a builder
+# agent, comments, pushes, approves or merges. The write path is the next slice.
+#
+# An adopter calls this file by a full commit SHA and passes the same SHA as
+# the factory-ref input. osf's own repository runs it directly, so the input is
+# empty and the workflow uses its own commit. The build job refuses any other
+# commit.
+on:
+  workflow_call:
+    inputs:
+      factory-repository:
+        description: The repository that holds osf at factory-ref. It must be the repository of this workflow.
+        type: string
+        required: false
+        default: open-software-factory/software-factory
+      factory-ref:
+        description: The full 40-character commit SHA of osf to build and run. It must be the commit of this workflow.
+        type: string
+        required: false
+        default: ""
+      builder-app-id:
+        description: The id of the builder app that the run slice will use. The plan job declares it and does not use it.
+        type: string
+        required: false
+        default: ""
+      max-passes:
+        description: The most repair rounds the run slice may take. The plan job declares it and does not use it.
+        type: number
+        required: false
+        default: 3
+      runs-on:
+        description: The runner label as a JSON string, or a JSON array of labels. It must name a Linux runner with a Rust toolchain.
+        type: string
+        required: false
+        default: '"ubuntu-latest"'
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_run:
+    workflows: [CI, review]
+    types: [completed]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The pull request number to plan.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# One group per pull request. The sweep and an event with no pull request share
+# the sweep group, so two sweeps never run at once. A new event cancels an older
+# plan for the same pull request.
+concurrency:
+  group: pr-doctor-${{ github.repository }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr || 'sweep' }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: pr doctor build
+    # Build only when a plan or a sweep can run. A workflow_run from a
+    # successful upstream run has nothing to do in this read-only slice.
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure') ||
+      github.event_name == 'push' ||
+      github.event_name == 'schedule'
+    runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    steps:
+      # This job holds a read-only token and no secret. The list covers the
+      # code host, the checkout, and crates.io for the Rust build.
+      - name: Restrict this job's outbound network access
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            index.crates.io:443
+            static.crates.io:443
+            crates.io:443
+
+      - name: Require the Linux runner with the Rust toolchain this workflow assumes
+        if: runner.os != 'Linux'
+        run: |
+          echo "pr-doctor: the runs-on input must name a Linux runner" >&2
+          exit 1
+
+      # osf is built from a pinned commit, never from a pull request's head or
+      # base. This guard stays in the workflow because osf is not built yet.
+      - name: Refuse a factory ref that is not this workflow's own commit
+        env:
+          FACTORY_REPOSITORY: ${{ inputs.factory-repository || 'open-software-factory/software-factory' }}
+          FACTORY_REF: ${{ inputs.factory-ref || github.workflow_sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # github.workflow_ref is owner/repo/.github/workflows/file.yml@ref.
+          workflow_repository="${WORKFLOW_REF%%/.github/workflows/*}"
+          if ! printf '%s' "$FACTORY_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "pr-doctor: the factory-ref input must be a full 40-character commit SHA" >&2
+            exit 1
+          fi
+          if [ "$FACTORY_REF" != "$WORKFLOW_SHA" ] || [ "$FACTORY_REPOSITORY" != "$workflow_repository" ]; then
+            echo "pr-doctor: factory-ref and factory-repository must name this workflow's own commit, $workflow_repository@$WORKFLOW_SHA" >&2
+            exit 1
+          fi
+
+      - name: Check out the pinned osf, the only code this job builds
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.factory-repository || 'open-software-factory/software-factory' }}
+          ref: ${{ inputs.factory-ref || github.workflow_sha }}
+          path: osf-src
+          persist-credentials: false
+
+      - name: Build the pinned osf
+        run: cargo build --release --bin osf
+        working-directory: osf-src
+
+      - name: Keep the built osf for the plan jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: osf-binary
+          path: osf-src/target/release/osf
+          if-no-files-found: error
+
+  plan:
+    name: pr doctor plan
+    needs: build
+    # A pull request event and a manual dispatch name one pull request. A
+    # workflow_run names one only when the upstream run belongs to a pull
+    # request, and only a failed run starts a plan. On success the run slice
+    # stops a waiting round, and this read-only slice does nothing.
+    if: >-
+      (github.event_name == 'pull_request_target' && github.event.pull_request.number) ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.pr) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.pull_requests[0].number)
+    runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - name: Restrict this job's outbound network access
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+
+      - name: Fetch the built osf
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: osf-binary
+          path: osf-bin
+
+      # This is the plan only. It reads with the repository token. It never
+      # mints the builder token the builder-app-id input names.
+      - name: Plan the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr }}
+        run: |
+          set -euo pipefail
+          chmod +x osf-bin/osf
+          ./osf-bin/osf pr doctor plan --repo "${{ github.repository }}" --pr "$PR_NUMBER" --format text
+
+  sweep:
+    name: pr doctor conflict sweep
+    needs: build
+    # The code host has no conflict event. A push to a base branch and the
+    # schedule both enumerate open pull requests that report a conflict.
+    if: github.event_name == 'push' || github.event_name == 'schedule'
+    runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - name: Restrict this job's outbound network access
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+
+      - name: Fetch the built osf
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: osf-binary
+          path: osf-bin
+
+      - name: Plan every open pull request with a conflict
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x osf-bin/osf
+          # 200 is the page size. A repository with more open pull requests
+          # needs pagination, which is a follow-up.
+          gh pr list --repo "${{ github.repository }}" --state open --limit 200 \
+            --json number,isDraft,mergeable \
+            --jq '.[] | select(.isDraft == false and .mergeable == "CONFLICTING") | .number' |
+          while read -r pr; do
+            echo "::group::pr doctor plan for pull request $pr"
+            ./osf-bin/osf pr doctor plan --repo "${{ github.repository }}" --pr "$pr" --format text
+            echo "::endgroup::"
+          done

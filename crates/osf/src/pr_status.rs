@@ -739,10 +739,10 @@ pub struct GhOutput {
     pub stderr: String,
 }
 
-/// What [`apply`] and `osf pr status refresh` need from GitHub: reading a
-/// pull request's description and metadata, its checks, its review state,
-/// and writing a new description back. A trait so a test can supply a fake
-/// instead of shelling out to `gh`.
+/// What [`apply`], `osf pr status refresh` and `osf pr doctor plan` need from
+/// GitHub: reading a pull request's description and metadata, its checks, its
+/// review state, its review threads, and writing a new description back. A
+/// trait so a test can supply a fake instead of shelling out to `gh`.
 pub trait GhClient {
     /// Runs one `gh` command, writes `stdin` to its standard input when given, and returns the raw result of a command that ran; the error is only for a command that could not start or could not be fed.
     ///
@@ -762,6 +762,16 @@ pub trait GhClient {
     /// # Errors
     /// Returns an error when `gh` cannot run or exits non-zero.
     fn view_checks(&self, repo: &str, pr: &str) -> Result<String, StatusError>;
+    /// The pull request's state, mergeability, branches, body and address.
+    ///
+    /// # Errors
+    /// Returns an error when `gh` cannot run or exits non-zero.
+    fn view_pr_state(&self, repo: &str, pr: &str) -> Result<String, StatusError>;
+    /// The pull request's review threads and merge-queue state.
+    ///
+    /// # Errors
+    /// Returns an error when `gh` cannot run or exits non-zero.
+    fn view_review_threads(&self, repo: &str, pr: &str) -> Result<String, StatusError>;
     /// # Errors
     /// Returns an error when `gh` cannot run or exits non-zero.
     fn edit_body(&self, repo: &str, pr: &str, body: &str) -> Result<(), StatusError>;
