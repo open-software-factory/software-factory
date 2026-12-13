@@ -2016,6 +2016,7 @@ fn review_row(
     let status = match verdict {
         LensVerdict::Pass { .. } => RowStatus::Pass,
         LensVerdict::Fail { .. } => RowStatus::Fail,
+        LensVerdict::Skipped(_) => RowStatus::Skipped,
         LensVerdict::CouldNotRun(_) => {
             if !judged.is_empty() && judged.iter().all(|attempt| attempt.result == "skipped") {
                 RowStatus::Skipped
@@ -2034,7 +2035,7 @@ fn review_row(
         LensVerdict::Fail { score, blockers } => {
             format!("score {score:.2}, {blockers} blocker(s){policy}")
         }
-        LensVerdict::CouldNotRun(_) => String::new(),
+        LensVerdict::Skipped(_) | LensVerdict::CouldNotRun(_) => String::new(),
     };
     let reason = match status {
         RowStatus::Pass => String::new(),
@@ -2042,7 +2043,10 @@ fn review_row(
             LensVerdict::Fail { blockers, .. } => format!("{blockers} blocker finding(s)"),
             _ => String::new(),
         },
-        RowStatus::Skipped => reviewer_reasons(judged).join("; "),
+        RowStatus::Skipped => match verdict {
+            LensVerdict::Skipped(reason) => reason.clone(),
+            _ => reviewer_reasons(judged).join("; "),
+        },
         RowStatus::CouldNotRun => lens_reason(verdict, judged),
     };
     ReviewRow {
