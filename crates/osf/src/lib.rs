@@ -39,6 +39,7 @@ pub mod review;
 pub mod review_context;
 pub mod review_prompt;
 pub mod review_run;
+pub mod review_table;
 pub mod reviewers;
 pub mod scan;
 #[cfg(test)]
