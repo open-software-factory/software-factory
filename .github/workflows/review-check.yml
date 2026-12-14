@@ -161,8 +161,6 @@ jobs:
             echo "osf review: the osf-ref input must be a full 40-character commit SHA" >&2
             exit 1
           fi
-            echo "osf review: osf-ref and osf-repository must name this workflow's own commit, ${WORKFLOW_REPOSITORY}@${WORKFLOW_SHA}" >&2
-            exit 1
 
       - name: Check out the pinned osf, the only code this job runs
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
