@@ -1044,6 +1044,7 @@ dependencies = [
  "fs4",
  "globset",
  "jsonschema",
+ "libc",
  "osf-lint-core",
  "pulldown-cmark",
  "regex",
