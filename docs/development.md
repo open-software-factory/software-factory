@@ -381,6 +381,39 @@ no quorum or with no reviewer answering, posts a comment and never an
 approval. The posted event and the exit code of `osf review run` and
 `osf review reduce` come from the same verdict.
 
+### How the review result is shown
+
+`osf review run` and `osf review reduce` print one block per lens, then
+the run's verdict line. A block starts with a marker and the status word,
+such as `✅ pass`, `❌ fail`, `⚠️ could-not-run` or `⏭️ skipped`, then names
+the lens, what it checked, every reviewer that took part and the reason the
+lens was skipped, could not run or failed. The reason is empty on a pass. A
+lens with several reviewers is one block, with the reviewers listed
+together.
+
+`--post-to` writes the same result as a Markdown table with the columns
+Status, Lens, What it checked, Reviewer / model and Reason. The status cell
+holds the marker and the word, so the table reads without colour and for a
+screen reader. One lens is one row; its reviewers share the Reviewer /
+model cell, one per line. Every cell stays on one line and every pipe is
+escaped, so the table is valid in a review body and in a comment. A reason
+reaches the table only after the same redaction every other reviewer text
+goes through.
+
+The table and the block are renderings only. The journal's `review-answer`
+and `review-decision` events keep the same fields, and the exit code and
+the posted event still come from the reducer's verdict. The table does not
+list each reviewer's findings, criterion scores or transcript; those stay
+in the review comments, the journal and the run file `--out` writes.
+
+The pull request's review summary lives in one managed issue comment carrying
+`<!-- osf-review-summary -->`. A later round updates that comment in place
+instead of posting another summary; inline findings still post on the round's
+own review. If the managed comment is gone, the next round creates it again.
+Summaries posted before this change stay as history and are not deleted, so a
+reader should follow the managed comment. The journal still holds every round.
+
+
 When a reviewer's command exits with an error, `osf` reads what the command
 printed to standard output and standard error. It puts only a fixed
 category in the reason, with the exit code and the seconds it ran, such as
@@ -555,11 +588,11 @@ item records the issue number and the pull request's head commit. A reviewer
 refuses a saved work item that does not match its own pull request text and
 commit, and reports the reason. The issue's text is untrusted, like the pull
 request's body. The prompt tells the reviewer to treat it as data, and `osf`
-redacts a secret in it. A pull request with no readable linked issue makes
-the spec and acceptance lens could-not-run, with a reason that says to link
-one. A work item whose acceptance section is empty makes the spec and
-acceptance lens could-not-run too, with a reason that says the section is
-empty.
+redacts a secret in it. A pull request that links no issue skips the spec
+and acceptance lens, with a reason that says to link one, and the review is
+decided from the lenses that ran. An issue that is linked but cannot be read
+makes that lens could-not-run, as does a work item whose acceptance section
+is empty, with a reason that says so.
 
 The job also reads the lens catalogue from the base branch. It reads the
 `[agents]` and `[review]` settings from the base branch too. Those settings
@@ -654,6 +687,26 @@ To use a newer image, open a pull request that changes the digest in
 `REVIEW_IMAGE`. Take the digest of the manifest list from the build log of
 the `devcontainer image` workflow run for the commit you want. The change
 is reviewed like any other workflow change.
+
+The one image serves both the development container and the review check, so
+one review pulls it four times: the build job, each enabled reviewer job, and
+the final job. It carries the pinned Rust toolchain, Node, every coding agent
+the agent list enables, the three built writing-check plugins, the Python
+skill tools, moon, gh, git-town, actionlint, kache, the third-party skills
+and the hooks. The reviewer CLIs run from it, and the rest is what a
+developer needs.
+
+The image must not carry a build tree. A Docker layer keeps every file a step
+wrote, even after a later step deletes it, so the osf release build and the
+pnpm workspace build each install their output and delete the tree in one
+RUN. The image then holds `/opt/factory/bin/osf` and `/opt/factory/plugins/`,
+not the `target/` and `node_modules/` trees behind them.
+`crates/osf/tests/devcontainer_dockerfile.rs` fails if a later change splits a
+build from its cleanup, and `.devcontainer/tests/image-clean.sh` checks both
+trees are absent in the built image. Beyond what the review path needs, the
+image keeps the Python skill tools that only `osf lint skill` uses, the
+`rustfmt` and `clippy` components, moon, gh, git-town and actionlint. A
+reviewer-only image would drop those; it is not part of this change.
 
 Each step that runs `osf` in a container goes through `docker run` against
 that image. Each docker run gets its own fresh, disposable container. The
@@ -1070,6 +1123,40 @@ This slice makes the check callable. Who holds the keys when a factory repo
 wraps the check for several watched repositories is not decided here. The
 environment secrets above live in the repository that holds the calling
 workflow.
+
+## The adoption mode
+
+The `adoption_mode` key in `osf.toml` says how osf is placed in an
+organisation. [Decision 0006 (distribution and packaging)](architecture/decisions/0006-distribution-and-packaging.md)
+allows two shapes and says neither is a step toward the other. The key
+makes a command state which shape it supports.
+
+The key is a top-level string. Leave it out and osf reads no mode. A
+command that needs a mode stops with a message that names the key, the
+command and the modes the command supports. A value osf does not know
+stops osf with a message that names the key and lists the supported
+values. An `osf.toml` that exists but cannot be read, or is not valid TOML,
+stops osf with the error. The `[scan]` and `[review] hot_paths` readers
+once used defaults in those cases; they now stop too.
+
+| Value | Covers | Does not cover |
+|---|---|---|
+| `private-factory-repo` | A private repository in the adopter's organisation that holds the org-wide config, private lenses and prompts, the pinned osf release, and the list of watched repositories | Reading the list of watched repositories, which is not built yet. The factory vendored into one repository, which has no value yet. |
+
+Every reader of the repository's own `osf.toml` goes through one parse
+step (the layered load and the `--gate` load share its parser), and that
+step stops on an unsupported value. This covers `osf config show`, the
+lint and scan commands, `osf agents list`, `osf review run`,
+`osf changeset risk` and the review context redaction. A `--gate` run
+checks the file too, though it takes no setting from it. A new reader of
+the file uses the same parse step and so cannot skip the check.
+
+```toml
+adoption_mode = "private-factory-repo"
+```
+
+A command that depends on the mode reads this key and gives the modes it
+supports. No command depends on the mode yet, so none does this yet.
 
 ## Which osf a check uses
 

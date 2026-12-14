@@ -93,6 +93,30 @@ pub struct PostedReview {
     pub url: String,
 }
 
+/// The marker every managed review summary carries, so a later round can
+/// find the one comment it owns.
+pub const REVIEW_SUMMARY_MARKER: &str = "<!-- osf-review-summary -->";
+
+/// One issue comment on a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IssueComment {
+    pub id: String,
+    pub author: String,
+    /// Whether the forge reports the author as a bot account.
+    pub author_is_bot: bool,
+    pub body: String,
+    pub url: String,
+}
+
+/// The one managed summary comment after a post, and whether this post made
+/// it or replaced an earlier round's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManagedSummary {
+    pub id: String,
+    pub url: String,
+    pub created: bool,
+}
+
 /// One check reported by a forge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Check {
@@ -184,6 +208,36 @@ pub trait Forge: Send + Sync {
     /// Returns an error when the review is rejected or the post fails.
     fn post_review(&self, request: &NewReview) -> Result<PostedReview, ForgeError>;
 
+    /// Reads a pull request's issue comments, oldest first.
+    ///
+    /// # Errors
+    /// Returns an error when the comments cannot be read.
+    fn issue_comments(&self, pr: &PullRequestId) -> Result<Vec<IssueComment>, ForgeError>;
+
+    /// Creates one issue comment on a pull request.
+    ///
+    /// # Errors
+    /// Returns an error when the comment cannot be created.
+    fn create_issue_comment(
+        &self,
+        pr: &PullRequestId,
+        body: &str,
+    ) -> Result<IssueComment, ForgeError>;
+
+    /// Replaces one issue comment's body.
+    ///
+    /// # Errors
+    /// Returns an error when the comment is gone or cannot be written.
+    fn update_issue_comment(
+        &self,
+        pr: &PullRequestId,
+        comment_id: &str,
+        body: &str,
+    ) -> Result<IssueComment, ForgeError>;
+
+    /// The current identity's login, when the forge can read it.
+    fn viewer_login(&self) -> Option<String>;
+
     /// Reads the check status, telling "could not read" from "found nothing".
     fn read_check_status(&self, pr: &PullRequestId) -> ReadOutcome<CheckStatus>;
 
@@ -194,9 +248,85 @@ pub trait Forge: Send + Sync {
     fn capabilities(&self, pr: &PullRequestId) -> Capabilities;
 }
 
+/// The body of the managed summary comment: the stable marker, then the
+/// round's summary.
+#[must_use]
+pub fn review_summary_body(summary: &str) -> String {
+    format!("{REVIEW_SUMMARY_MARKER}\n{summary}")
+}
+
+/// Whether `comment` is the managed summary. A human comment is never one,
+/// even when it copies the marker, and another bot's comment is never one
+/// when the forge can report the current login.
+fn is_managed_summary(comment: &IssueComment, viewer: Option<&str>) -> bool {
+    comment.author_is_bot
+        && comment.body.contains(REVIEW_SUMMARY_MARKER)
+        && viewer.is_some_and(|login| comment.author == login)
+}
+
+/// Whether the forge reported that the comment no longer exists. The list
+/// and the update are two calls, so the comment can vanish between them.
+fn is_missing_comment(error: &ForgeError) -> bool {
+    let text = error.to_string().to_lowercase();
+    text.contains("404") || text.contains("not found")
+}
+
+/// Updates the one managed summary comment in place, or creates it when no
+/// comment carries the marker. A missing comment is created again; any other
+/// failed update is returned as-is and never falls back to creating a second
+/// summary. When no login can be read, an existing managed summary is left
+/// alone and the error says why.
+///
+/// # Errors
+/// Returns the forge's error when the comments cannot be read, the managed
+/// comment cannot be updated for any reason other than being gone, the login
+/// cannot be read while a managed summary exists, or a missing one cannot be
+/// created.
+pub fn upsert_review_summary(
+    forge: &dyn Forge,
+    pull_request: &PullRequestId,
+    summary: &str,
+) -> Result<ManagedSummary, ForgeError> {
+    let body = review_summary_body(summary);
+    let viewer = forge.viewer_login();
+    let comments = forge.issue_comments(pull_request)?;
+    if viewer.is_none()
+        && comments
+            .iter()
+            .any(|comment| comment.author_is_bot && comment.body.contains(REVIEW_SUMMARY_MARKER))
+    {
+        return Err(ForgeError::Failed(
+            "cannot read the current login; refusing to update a managed summary".to_string(),
+        ));
+    }
+    if let Some(existing) = comments
+        .iter()
+        .find(|comment| is_managed_summary(comment, viewer.as_deref()))
+    {
+        match forge.update_issue_comment(pull_request, &existing.id, &body) {
+            Ok(updated) => {
+                return Ok(ManagedSummary {
+                    id: updated.id,
+                    url: updated.url,
+                    created: false,
+                });
+            }
+            Err(error) if is_missing_comment(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let created = forge.create_issue_comment(pull_request, &body)?;
+    Ok(ManagedSummary {
+        id: created.id,
+        url: created.url,
+        created: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forge::fake::{Call, FakeForge, Operation};
 
     struct TinyForge;
 
@@ -232,6 +362,31 @@ mod tests {
                 state: String::new(),
                 url: String::new(),
             })
+        }
+
+        fn issue_comments(&self, _pr: &PullRequestId) -> Result<Vec<IssueComment>, ForgeError> {
+            Ok(Vec::new())
+        }
+
+        fn create_issue_comment(
+            &self,
+            _pr: &PullRequestId,
+            _body: &str,
+        ) -> Result<IssueComment, ForgeError> {
+            Err(ForgeError::Failed("unused".to_string()))
+        }
+
+        fn update_issue_comment(
+            &self,
+            _pr: &PullRequestId,
+            _comment_id: &str,
+            _body: &str,
+        ) -> Result<IssueComment, ForgeError> {
+            Err(ForgeError::Failed("unused".to_string()))
+        }
+
+        fn viewer_login(&self) -> Option<String> {
+            None
         }
 
         fn read_check_status(&self, _pr: &PullRequestId) -> ReadOutcome<CheckStatus> {
@@ -315,5 +470,173 @@ mod tests {
             pr: "1".to_string(),
         };
         assert!(matches!(dynamic.read_check_status(&id), ReadOutcome::Empty));
+    }
+
+    fn summary_pr() -> PullRequestId {
+        PullRequestId {
+            repo: "open-software-factory/demo".to_string(),
+            pr: "7".to_string(),
+        }
+    }
+
+    fn bot_comment(id: &str, body: &str) -> IssueComment {
+        IssueComment {
+            id: id.to_string(),
+            author: "osf[bot]".to_string(),
+            author_is_bot: true,
+            body: body.to_string(),
+            url: format!("https://example.invalid/comment/{id}"),
+        }
+    }
+
+    #[test]
+    fn the_summary_marker_is_stable() {
+        assert_eq!(REVIEW_SUMMARY_MARKER, "<!-- osf-review-summary -->");
+    }
+
+    #[test]
+    fn a_first_post_creates_the_managed_summary() {
+        let forge = FakeForge::new();
+        let summary = upsert_review_summary(&forge, &summary_pr(), "Round 1\nverdict: pass")
+            .expect("creates the summary");
+        assert!(summary.created);
+        let comments = forge.comments();
+        assert_eq!(comments.len(), 1, "one summary comment: {comments:?}");
+        let comment = comments.first().expect("one summary comment");
+        assert_eq!(comment.id, summary.id);
+        assert_eq!(
+            comment.body,
+            "<!-- osf-review-summary -->\nRound 1\nverdict: pass"
+        );
+    }
+
+    #[test]
+    fn a_second_post_updates_the_same_comment() {
+        let forge = FakeForge::new();
+        let first = upsert_review_summary(&forge, &summary_pr(), "Round 1").expect("creates");
+        let second = upsert_review_summary(&forge, &summary_pr(), "Round 2").expect("updates");
+        assert!(!second.created);
+        assert_eq!(first.id, second.id);
+        let comments = forge.comments();
+        assert_eq!(comments.len(), 1, "no second summary: {comments:?}");
+        let comment = comments.first().expect("one summary comment");
+        assert!(comment.body.contains("Round 2"));
+        assert!(!comment.body.contains("Round 1"));
+    }
+
+    #[test]
+    fn a_human_comment_with_the_marker_is_never_edited() {
+        let forge = FakeForge::new();
+        let human = IssueComment {
+            author: "a-person".to_string(),
+            author_is_bot: false,
+            ..bot_comment("9", "<!-- osf-review-summary -->\nnot the bot's")
+        };
+        forge.seed_comment(human.clone());
+        let summary = upsert_review_summary(&forge, &summary_pr(), "Round 1").expect("creates");
+        assert!(summary.created);
+        let comments = forge.comments();
+        assert_eq!(
+            comments.len(),
+            2,
+            "a new comment, not an edit: {comments:?}"
+        );
+        assert_eq!(comments.first(), Some(&human));
+        assert!(
+            !forge
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::UpdateIssueComment { .. })),
+            "never updates a human comment"
+        );
+    }
+
+    #[test]
+    fn another_bots_comment_with_the_marker_is_never_edited() {
+        let forge = FakeForge::new();
+        let other = IssueComment {
+            author: "another-reviewer[bot]".to_string(),
+            ..bot_comment("8", "<!-- osf-review-summary -->\ntheir summary")
+        };
+        forge.seed_comment(other.clone());
+        let summary = upsert_review_summary(&forge, &summary_pr(), "Round 1").expect("creates");
+        assert!(summary.created);
+        let comments = forge.comments();
+        assert_eq!(
+            comments.len(),
+            2,
+            "a new comment, not an edit: {comments:?}"
+        );
+        assert_eq!(comments.first(), Some(&other));
+    }
+
+    #[test]
+    fn a_vanished_summary_is_created_again() {
+        let forge = FakeForge::new();
+        let first = upsert_review_summary(&forge, &summary_pr(), "Round 1").expect("creates");
+        forge.remove_comment(&first.id);
+        let second = upsert_review_summary(&forge, &summary_pr(), "Round 2").expect("creates");
+        assert!(second.created);
+        assert_ne!(first.id, second.id);
+        assert_eq!(forge.comments().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_update_is_reported_and_creates_no_duplicate() {
+        let forge = FakeForge::new().fail(
+            Operation::UpdateIssueComment,
+            ForgeError::Failed("the summary could not be written".to_string()),
+        );
+        forge.seed_comment(bot_comment("1", "<!-- osf-review-summary -->\nRound 1"));
+        let error = upsert_review_summary(&forge, &summary_pr(), "Round 2")
+            .expect_err("reports the update failure");
+        assert_eq!(
+            error,
+            ForgeError::Failed("the summary could not be written".to_string())
+        );
+        assert_eq!(forge.comments().len(), 1, "no duplicate was created");
+        assert!(
+            !forge
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::CreateIssueComment { .. })),
+            "a failed update never falls back to a create"
+        );
+    }
+
+    #[test]
+    fn a_comment_that_vanishes_before_the_update_is_created_again() {
+        let forge = FakeForge::new().fail(
+            Operation::UpdateIssueComment,
+            ForgeError::Failed("HTTP 404: Not Found".to_string()),
+        );
+        forge.seed_comment(bot_comment(
+            "1",
+            "<!-- osf-review-summary -->
+Round 1",
+        ));
+        let summary = upsert_review_summary(&forge, &summary_pr(), "Round 2")
+            .expect("recreates the vanished summary");
+        assert!(summary.created);
+        assert!(
+            forge
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::CreateIssueComment { .. })),
+            "a missing comment is created again"
+        );
+    }
+
+    #[test]
+    fn an_unknown_viewer_refuses_to_edit_a_managed_summary() {
+        let forge = FakeForge::new().with_viewer(None);
+        forge.seed_comment(bot_comment(
+            "1",
+            "<!-- osf-review-summary -->
+Round 1",
+        ));
+        let error = upsert_review_summary(&forge, &summary_pr(), "Round 2")
+            .expect_err("refuses without a login");
+        assert!(error.to_string().contains("refusing to update"), "{error}");
     }
 }

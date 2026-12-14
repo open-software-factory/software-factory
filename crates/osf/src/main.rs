@@ -3,7 +3,7 @@ use osf::pr_status::GhClient;
 use osf::{
     agents, answer, assets, changeset_risk, changeset_tests, check, checkpoint, config, exclude,
     forge, git, githooks, github, hook, journal, lints, pr_status, pr_tree, reducer, review,
-    review_run, reviewers, sandbox_cli, scan, section, verify,
+    review_run, review_table, reviewers, sandbox_cli, scan, section, verify,
 };
 
 use clap::parser::ValueSource;
@@ -2472,9 +2472,8 @@ fn finish_review(
     count_rounds: bool,
     config_root: &Path,
 ) -> u8 {
-    for line in &outcome.lines {
-        println!("{line}");
-    }
+    print!("{}", review_table::terminal(&outcome.rows));
+    println!("{}", outcome.verdict_line);
     for note in &outcome.notes {
         println!("note: {note}");
     }
@@ -2655,7 +2654,8 @@ fn review_work_item_cmd(args: &ReviewWorkItemArgs) -> ExitCode {
         osf::work_item::WorkItem::Found { reference, .. } => {
             println!("work item: {reference}");
         }
-        osf::work_item::WorkItem::Missing(reason) => println!("work item: none, {reason}"),
+        osf::work_item::WorkItem::NotLinked(reason)
+        | osf::work_item::WorkItem::Unreadable(reason) => println!("work item: none, {reason}"),
     }
     ExitCode::SUCCESS
 }
@@ -2761,10 +2761,14 @@ fn review_findings_for_post(findings: &[review_run::KeptFinding]) -> Vec<review:
         .collect()
 }
 
-/// The review's summary body for a posted review: one line per lens, then
-/// the run's own verdict line, exactly as printed to standard output.
+/// The review's summary body for a posted review: a Markdown table with one
+/// row per lens, then the run's own verdict line.
 fn review_run_summary(outcome: &review_run::RunOutcome) -> String {
-    let mut summary = format!("osf review run\n\n{}", outcome.lines.join("\n"));
+    let mut summary = format!(
+        "osf review run\n\n{}",
+        review_table::markdown(&outcome.rows)
+    );
+    let _ = write!(summary, "\n{}\n", outcome.verdict_line);
     for note in &outcome.notes {
         let _ = write!(summary, "\nnote: {note}");
     }
@@ -3014,18 +3018,40 @@ fn to_forge_comment(comment: &review::Comment) -> forge::ReviewComment {
     }
 }
 
-/// Posts `plan` through `forge`; the adapter prints the self-review warning.
+/// The review body's pointer at the one managed summary comment, so the
+/// summary text never appears in a review body that a later round would
+/// duplicate. The link is left out when the forge reports no comment URL.
+const MANAGED_SUMMARY_POINTER: &str =
+    "The review summary is kept in the managed summary comment on this pull request and is \
+     updated in place.";
+
+fn summary_pointer(url: &str) -> String {
+    if url.is_empty() {
+        MANAGED_SUMMARY_POINTER.to_string()
+    } else {
+        format!(
+            "The review summary is kept in [the managed summary comment]({url}) and is updated \
+             in place."
+        )
+    }
+}
+
+/// Posts `plan` through `forge`: the summary becomes the one managed issue
+/// comment, updated in place on a later round, and the review carries the
+/// inline findings and a pointer to that comment. The adapter prints the
+/// self-review warning.
 fn post_plan(
     forge: &dyn forge::Forge,
     pull_request: &forge::PullRequestId,
     plan: &review::Plan,
     head_sha: &str,
 ) -> Result<forge::PostedReview, forge::ForgeError> {
+    let summary = forge::upsert_review_summary(forge, pull_request, &plan.body)?;
     let request = forge::NewReview {
         pull_request: pull_request.clone(),
         head_sha: head_sha.to_string(),
         verdict: to_forge_verdict(plan.verdict),
-        body: plan.body.clone(),
+        body: summary_pointer(&summary.url),
         comments: plan.comments.iter().map(to_forge_comment).collect(),
     };
     forge.post_review(&request)
@@ -3053,9 +3079,11 @@ fn print_dry_run(args: &ReviewPostArgs, plan: &review::Plan, head_sha: &str) -> 
         args.repo,
         args.pr
     );
+    println!("review summary comment: created when absent, updated in place when present");
+    println!("{}", forge::review_summary_body(&plan.body));
     let payload = review::payload(
         head_sha,
-        &plan.body,
+        &summary_pointer(""),
         plan.verdict.as_event(),
         &plan.comments,
     );
@@ -4103,6 +4131,36 @@ mod tests {
                 state: "COMMENTED".to_string(),
                 url: "https://example.invalid/r/1".to_string(),
             })
+        }
+        fn issue_comments(
+            &self,
+            _: &forge::PullRequestId,
+        ) -> Result<Vec<forge::IssueComment>, forge::ForgeError> {
+            Ok(Vec::new())
+        }
+        fn create_issue_comment(
+            &self,
+            _: &forge::PullRequestId,
+            body: &str,
+        ) -> Result<forge::IssueComment, forge::ForgeError> {
+            Ok(forge::IssueComment {
+                id: "1".to_string(),
+                author: "osf[bot]".to_string(),
+                author_is_bot: true,
+                body: body.to_string(),
+                url: "https://example.invalid/comment/1".to_string(),
+            })
+        }
+        fn update_issue_comment(
+            &self,
+            _: &forge::PullRequestId,
+            _: &str,
+            _: &str,
+        ) -> Result<forge::IssueComment, forge::ForgeError> {
+            Err(forge::ForgeError::Failed("unused".to_string()))
+        }
+        fn viewer_login(&self) -> Option<String> {
+            Some("osf[bot]".to_string())
         }
         fn read_check_status(
             &self,

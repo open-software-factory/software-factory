@@ -3,9 +3,9 @@
 //! already exists. Nothing above this module names the provider.
 
 use crate::forge::{
-    Branch, Capabilities, Check, CheckStatus, Forge, ForgeError, NewBranch, NewPullRequest,
-    NewReview, PostedReview, PullRequestId, ReadCapability, ReadOutcome, ReviewComment, Verdict,
-    VerdictCapability,
+    Branch, Capabilities, Check, CheckStatus, Forge, ForgeError, IssueComment, NewBranch,
+    NewPullRequest, NewReview, PostedReview, PullRequestId, ReadCapability, ReadOutcome,
+    ReviewComment, Verdict, VerdictCapability,
 };
 use crate::pr_status::{self, GhClient, GhOutput, StatusError};
 use crate::review;
@@ -141,6 +141,57 @@ impl<C: GhClient + Send + Sync> Forge for GitHub<C> {
             review::Outcome::Rejected(e) => Err(ForgeError::Rejected(e.to_string())),
             review::Outcome::PostFailed(e) => Err(ForgeError::Failed(e)),
         }
+    }
+
+    fn issue_comments(&self, pr: &PullRequestId) -> Result<Vec<IssueComment>, ForgeError> {
+        let argv = issue_comments_argv(&pr.repo, &pr.pr);
+        let out = self
+            .client
+            .run(&argv, None)
+            .map_err(|e| ForgeError::Failed(e.to_string()))?;
+        if !out.success {
+            return Err(ForgeError::Failed(gh_failure_text(
+                &out.status,
+                &out.stdout,
+                &out.stderr,
+            )));
+        }
+        parse_issue_comments(&out.stdout)
+    }
+
+    fn create_issue_comment(
+        &self,
+        pr: &PullRequestId,
+        body: &str,
+    ) -> Result<IssueComment, ForgeError> {
+        let argv = create_issue_comment_argv(&pr.repo, &pr.pr);
+        let text = run_gh_json(&self.client, &argv, &issue_comment_payload(body))?;
+        parse_issue_comment(&text)
+    }
+
+    fn update_issue_comment(
+        &self,
+        pr: &PullRequestId,
+        comment_id: &str,
+        body: &str,
+    ) -> Result<IssueComment, ForgeError> {
+        let argv = update_issue_comment_argv(&pr.repo, comment_id);
+        let text = run_gh_json(&self.client, &argv, &issue_comment_payload(body))?;
+        parse_issue_comment(&text)
+    }
+
+    fn viewer_login(&self) -> Option<String> {
+        read_login(
+            &self.client,
+            &[
+                "api".to_string(),
+                "graphql".to_string(),
+                "-f".to_string(),
+                "query={viewer{login}}".to_string(),
+                "--jq".to_string(),
+                ".data.viewer.login".to_string(),
+            ],
+        )
     }
 
     fn read_check_status(&self, pr: &PullRequestId) -> ReadOutcome<CheckStatus> {
@@ -304,6 +355,122 @@ pub fn parse_opened_pull_request(repo: &str, text: &str) -> Result<PullRequestId
     Ok(PullRequestId {
         repo: repo.to_string(),
         pr: number.to_string(),
+    })
+}
+
+/// The argv that reads every issue comment on a pull request, every page.
+#[must_use]
+pub fn issue_comments_argv(repo: &str, pr: &str) -> Vec<String> {
+    vec![
+        "api".to_string(),
+        "--paginate".to_string(),
+        "--slurp".to_string(),
+        format!("repos/{repo}/issues/{pr}/comments"),
+    ]
+}
+
+/// The argv that creates one issue comment on a pull request.
+#[must_use]
+pub fn create_issue_comment_argv(repo: &str, pr: &str) -> Vec<String> {
+    vec![
+        "api".to_string(),
+        "--method".to_string(),
+        "POST".to_string(),
+        format!("repos/{repo}/issues/{pr}/comments"),
+        "--input".to_string(),
+        "-".to_string(),
+    ]
+}
+
+/// The argv that replaces one issue comment's body.
+#[must_use]
+pub fn update_issue_comment_argv(repo: &str, comment_id: &str) -> Vec<String> {
+    vec![
+        "api".to_string(),
+        "--method".to_string(),
+        "PATCH".to_string(),
+        format!("repos/{repo}/issues/comments/{comment_id}"),
+        "--input".to_string(),
+        "-".to_string(),
+    ]
+}
+
+/// The JSON body that creates or updates one issue comment.
+#[must_use]
+pub fn issue_comment_payload(body: &str) -> Value {
+    serde_json::json!({ "body": body })
+}
+
+/// Reads every issue comment from a paginated list, page after page.
+///
+/// # Errors
+/// Returns an error when the response is not a page array, not a comment
+/// array, or a comment has no id.
+pub fn parse_issue_comments(text: &str) -> Result<Vec<IssueComment>, ForgeError> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| ForgeError::Failed(format!("cannot read the issue comments: {e}")))?;
+    let pages = match value {
+        Value::Array(pages) if pages.iter().all(Value::is_array) => pages,
+        page @ Value::Array(_) => vec![page],
+        _ => {
+            return Err(ForgeError::Failed(
+                "the issue comments response is not an array".to_string(),
+            ))
+        }
+    };
+    let mut comments = Vec::new();
+    for page in pages {
+        let Some(items) = page.as_array() else {
+            return Err(ForgeError::Failed(
+                "the issue comments response is not an array".to_string(),
+            ));
+        };
+        for item in items {
+            comments.push(parse_issue_comment_value(item)?);
+        }
+    }
+    Ok(comments)
+}
+
+/// Reads one issue comment from a create or update response.
+///
+/// # Errors
+/// Returns an error when the response is not a comment object or has no id.
+pub fn parse_issue_comment(text: &str) -> Result<IssueComment, ForgeError> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| ForgeError::Failed(format!("cannot read the issue comment: {e}")))?;
+    parse_issue_comment_value(&value)
+}
+
+/// Reads one comment object from a list, create, or update response.
+fn parse_issue_comment_value(value: &Value) -> Result<IssueComment, ForgeError> {
+    let id = value.get("id").and_then(|id| {
+        id.as_u64()
+            .or_else(|| id.as_str().and_then(|text| text.parse().ok()))
+    });
+    let Some(id) = id else {
+        return Err(ForgeError::Failed(
+            "an issue comment response has no id".to_string(),
+        ));
+    };
+    Ok(IssueComment {
+        id: id.to_string(),
+        author: value
+            .pointer("/user/login")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        author_is_bot: value.pointer("/user/type").and_then(Value::as_str) == Some("Bot"),
+        body: value
+            .get("body")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        url: value
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
     })
 }
 
@@ -1814,6 +1981,202 @@ mod tests {
             github.head_commit("open-software-factory/demo", 7),
             Err("cannot run gh: no such file".to_string())
         );
+    }
+
+    #[test]
+    fn issue_comments_argv_reads_every_page_of_the_comments_endpoint() {
+        assert_eq!(
+            issue_comments_argv("open-software-factory/demo", "7"),
+            argv(&[
+                "api",
+                "--paginate",
+                "--slurp",
+                "repos/open-software-factory/demo/issues/7/comments",
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_issue_comments_flattens_pages_and_reads_the_bot_marker() {
+        let text = r#"[
+            [
+                {"id":1,"body":"<!-- osf-review-summary -->","user":{"login":"osf[bot]","type":"Bot"},"html_url":"https://example.invalid/c/1"},
+                {"id":2,"body":"a person","user":{"login":"a-person","type":"User"},"html_url":"https://example.invalid/c/2"}
+            ],
+            [
+                {"id":3,"body":"","user":{"login":"osf[bot]","type":"Bot"},"html_url":"https://example.invalid/c/3"}
+            ]
+        ]"#;
+        let comments = parse_issue_comments(text).expect("reads");
+        assert_eq!(comments.len(), 3);
+        let first = comments.first().expect("the first comment");
+        assert_eq!(first.id, "1");
+        assert!(first.author_is_bot);
+        let second = comments.get(1).expect("the second comment");
+        assert_eq!(second.author, "a-person");
+        assert!(!second.author_is_bot);
+        assert_eq!(comments.get(2).expect("the third comment").body, "");
+    }
+
+    #[test]
+    fn parse_issue_comments_accepts_a_single_page_and_empty_list() {
+        let single = r#"[{"id":1,"body":"one","user":{"login":"osf[bot]","type":"Bot"}}]"#;
+        assert_eq!(parse_issue_comments(single).expect("reads").len(), 1);
+        assert_eq!(parse_issue_comments("[[]]").expect("reads"), Vec::new());
+        assert_eq!(parse_issue_comments("[]").expect("reads"), Vec::new());
+    }
+
+    #[test]
+    fn parse_issue_comments_reports_bad_json_and_a_missing_id() {
+        assert!(parse_issue_comments("not json").is_err());
+        assert_eq!(
+            parse_issue_comments(r#"[{"body":"no id"}]"#).expect_err("fails"),
+            ForgeError::Failed("an issue comment response has no id".to_string())
+        );
+    }
+
+    #[test]
+    fn create_issue_comment_argv_posts_to_the_comments_endpoint() {
+        assert_eq!(
+            create_issue_comment_argv("open-software-factory/demo", "7"),
+            argv(&[
+                "api",
+                "--method",
+                "POST",
+                "repos/open-software-factory/demo/issues/7/comments",
+                "--input",
+                "-",
+            ])
+        );
+    }
+
+    #[test]
+    fn update_issue_comment_argv_patches_the_comment_endpoint() {
+        assert_eq!(
+            update_issue_comment_argv("open-software-factory/demo", "42"),
+            argv(&[
+                "api",
+                "--method",
+                "PATCH",
+                "repos/open-software-factory/demo/issues/comments/42",
+                "--input",
+                "-",
+            ])
+        );
+    }
+
+    #[test]
+    fn issue_comment_payload_carries_only_the_body() {
+        assert_eq!(
+            issue_comment_payload("the summary"),
+            serde_json::json!({"body": "the summary"})
+        );
+    }
+
+    #[test]
+    fn parse_issue_comment_reads_the_id_and_url() {
+        let comment = parse_issue_comment(
+            r#"{"id":42,"body":"the summary","user":{"login":"osf[bot]","type":"Bot"},"html_url":"https://example.invalid/c/42"}"#,
+        )
+        .expect("reads");
+        assert_eq!(comment.id, "42");
+        assert_eq!(comment.body, "the summary");
+        assert_eq!(comment.url, "https://example.invalid/c/42");
+        assert!(comment.author_is_bot);
+    }
+
+    #[test]
+    fn issue_comments_reads_them_through_the_client() {
+        let github = GitHub::new(fake_with_runs(vec![Ok(gh_ok(
+            r#"[[{"id":1,"body":"one","user":{"login":"osf[bot]","type":"Bot"}}]]"#,
+        ))]));
+        let comments = github.issue_comments(&pr()).expect("reads");
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments.first().expect("one comment").id, "1");
+        let calls = lock(&github.client.run_calls);
+        assert_eq!(calls.len(), 1, "one run call: {calls:?}");
+        let (args, stdin) = calls.first().expect("one run call");
+        assert_eq!(
+            args,
+            &issue_comments_argv("open-software-factory/demo", "7")
+        );
+        assert!(stdin.is_none());
+    }
+
+    #[test]
+    fn create_issue_comment_posts_through_the_client() {
+        let github = GitHub::new(fake_with_runs(vec![Ok(gh_ok(
+            r#"{"id":42,"body":"the summary","user":{"login":"osf[bot]","type":"Bot"},"html_url":"https://example.invalid/c/42"}"#,
+        ))]));
+        let comment = github
+            .create_issue_comment(&pr(), "the summary")
+            .expect("creates");
+        assert_eq!(comment.id, "42");
+        let calls = lock(&github.client.run_calls);
+        let (args, stdin) = calls.first().expect("one run call");
+        assert_eq!(
+            args,
+            &create_issue_comment_argv("open-software-factory/demo", "7")
+        );
+        assert_eq!(stdin.as_deref(), Some(r#"{"body":"the summary"}"#));
+    }
+
+    #[test]
+    fn update_issue_comment_patches_through_the_client() {
+        let github = GitHub::new(fake_with_runs(vec![Ok(gh_ok(
+            r#"{"id":42,"body":"the new summary","user":{"login":"osf[bot]","type":"Bot"},"html_url":"https://example.invalid/c/42"}"#,
+        ))]));
+        let comment = github
+            .update_issue_comment(&pr(), "42", "the new summary")
+            .expect("updates");
+        assert_eq!(comment.body, "the new summary");
+        let calls = lock(&github.client.run_calls);
+        let (args, stdin) = calls.first().expect("one run call");
+        assert_eq!(
+            args,
+            &update_issue_comment_argv("open-software-factory/demo", "42")
+        );
+        assert_eq!(stdin.as_deref(), Some(r#"{"body":"the new summary"}"#));
+    }
+
+    #[test]
+    fn issue_comments_reports_a_failed_command() {
+        let github = GitHub::new(fake_with_runs(vec![Ok(gh_fail(
+            "exit status: 1",
+            "",
+            "gh: no such pull request (HTTP 404)",
+        ))]));
+        assert_eq!(
+            github.issue_comments(&pr()),
+            Err(ForgeError::Failed(
+                "gh: no such pull request (HTTP 404)".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn viewer_login_reads_the_bot_login_through_graphql() {
+        let github = GitHub::new(fake_with_runs(vec![Ok(gh_ok(
+            "opensoftwarefactory-builder[bot]\n",
+        ))]));
+        assert_eq!(
+            github.viewer_login(),
+            Some("opensoftwarefactory-builder[bot]".to_string())
+        );
+        let calls = lock(&github.client.run_calls);
+        let (args, stdin) = calls.first().expect("one run call");
+        assert_eq!(
+            args,
+            &argv(&[
+                "api",
+                "graphql",
+                "-f",
+                "query={viewer{login}}",
+                "--jq",
+                ".data.viewer.login",
+            ])
+        );
+        assert!(stdin.is_none());
     }
 
     fn assert_send_sync<T: Send + Sync + ?Sized>() {}

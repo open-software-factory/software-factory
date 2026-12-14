@@ -53,6 +53,12 @@ check_absent "$dsh_dir/sessions"
 check_absent "$dsh_dir/storages"
 check_absent "$dsh_dir/.anonymous-user-id"
 
+# The osf and plugin build trees must never reach a shipped layer. The
+# Dockerfile deletes each one in the same RUN that makes it, so the image
+# holds the binary and the built plugin output and nothing behind them.
+check_absent /usr/src/osf-build
+check_absent /usr/src/factory-build
+
 # A BuildKit cache mount keeps these out of the image layer.
 check_cache "$root_home/.npm"
 check_cache "$root_home/.cache"
