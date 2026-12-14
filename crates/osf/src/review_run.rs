@@ -36,6 +36,7 @@ use crate::quotes;
 use crate::reducer::{self, LensAnswer, LensVerdict, Verdict};
 use crate::review_context::{self, ChangeFolder, PullRequest, Sources};
 use crate::review_prompt;
+use crate::review_table::{self, ReviewRow, ReviewerOutcome, ReviewerPart, RowStatus};
 use crate::reviewers::{self, Outcome, Reviewer};
 use crate::secret_values;
 use crate::{changeset_risk, config, git};
@@ -165,13 +166,17 @@ pub struct KeptFinding {
     pub finding: AnswerFinding,
 }
 
-/// The whole run's result: the verdict, one printable line per lens plus
-/// the verdict itself, every finding that survived verification, and
-/// whether the journal itself had a problem.
+/// The whole run's result: the verdict, one table row per lens plus the
+/// verdict line, every finding that survived verification, and whether the
+/// journal itself had a problem.
 #[derive(Debug)]
 pub struct RunOutcome {
     pub verdict: Verdict,
-    pub lines: Vec<String>,
+    /// One row per selected lens, in catalogue order, for the GitHub table
+    /// and the terminal block.
+    pub rows: Vec<review_table::ReviewRow>,
+    /// The run's own verdict, with the score and threshold when it has one.
+    pub verdict_line: String,
     /// What the reduce step left out or could not use, such as a saved file
     /// for a reviewer outside the roster. Empty when nothing was dropped.
     pub notes: Vec<String>,
@@ -1341,7 +1346,7 @@ fn reduce_with(
     let selected = setup.selected_lenses();
     let mut decided: Vec<(&Lens, LensVerdict)> = Vec::with_capacity(selected.len());
     let mut lens_summaries: Vec<(String, String)> = Vec::with_capacity(selected.len());
-    let mut lines = Vec::with_capacity(selected.len() + 1);
+    let mut rows: Vec<ReviewRow> = Vec::with_capacity(selected.len());
     let mut findings = Vec::new();
 
     for lens in selected {
@@ -1351,6 +1356,7 @@ fn reduce_with(
                 notes.push(note);
             }
         }
+        rows.push(review_row(lens, &verdict, &judged, interim, &setup.roster));
         for attempt in judged {
             if let Some(journal) = journal.as_mut() {
                 let event = attempt.into_event(&lens.name);
@@ -1367,7 +1373,6 @@ fn reduce_with(
             }
         }
         let label = verdict_label(&verdict, interim);
-        lines.push(format!("{}: {label}", lens.name));
         lens_summaries.push((lens.name.clone(), label));
         decided.push((lens, verdict));
     }
@@ -1393,18 +1398,19 @@ fn reduce_with(
         }
     }
 
-    lines.push(match score {
+    let verdict_line = match score {
         Some(score) => format!(
             "verdict: {} (score {score:.2}, threshold {:.2})",
             verdict_word(verdict),
             setup.threshold
         ),
         None => format!("verdict: {}", verdict_word(verdict)),
-    });
+    };
 
     RunOutcome {
         verdict,
-        lines,
+        rows,
+        verdict_line,
         notes,
         findings,
         journal_error,
@@ -1997,10 +2003,141 @@ fn redact_reviewer_text(root: &Path, config_root: &Path, text: &str) -> String {
     )
 }
 
-/// One lens's verdict, rendered for a journal event's `lenses` list and for
-/// the printed per-lens line. `interim` names the interim policy on a
-/// `Pass` or `Fail`: it is true when exactly one family answered, so that
-/// family's own critical round counted toward the lens (see [`CRITICAL_ROUND`]).
+/// One lens's row for the summary table. `judged` holds every reviewer
+/// attempt the lens drew on, with its reason already redacted, and `interim`
+/// names the interim policy on a `Pass` or `Fail`.
+fn review_row(
+    lens: &Lens,
+    verdict: &LensVerdict,
+    judged: &[Judged],
+    interim: bool,
+    roster: &[Reviewer],
+) -> ReviewRow {
+    let status = match verdict {
+        LensVerdict::Pass { .. } => RowStatus::Pass,
+        LensVerdict::Fail { .. } => RowStatus::Fail,
+        LensVerdict::Skipped(_) => RowStatus::Skipped,
+        LensVerdict::CouldNotRun(_) => {
+            if !judged.is_empty() && judged.iter().all(|attempt| attempt.result == "skipped") {
+                RowStatus::Skipped
+            } else {
+                RowStatus::CouldNotRun
+            }
+        }
+    };
+    let policy = if interim {
+        ", interim policy: one family available"
+    } else {
+        ""
+    };
+    let detail = match verdict {
+        LensVerdict::Pass { score } => format!("score {score:.2}{policy}"),
+        LensVerdict::Fail { score, blockers } => {
+            format!("score {score:.2}, {blockers} blocker(s){policy}")
+        }
+        LensVerdict::Skipped(_) | LensVerdict::CouldNotRun(_) => String::new(),
+    };
+    let reason = match status {
+        RowStatus::Pass => String::new(),
+        RowStatus::Fail => match verdict {
+            LensVerdict::Fail { blockers, .. } => format!("{blockers} blocker finding(s)"),
+            _ => String::new(),
+        },
+        RowStatus::Skipped => match verdict {
+            LensVerdict::Skipped(reason) => reason.clone(),
+            _ => reviewer_reasons(judged).join("; "),
+        },
+        RowStatus::CouldNotRun => lens_reason(verdict, judged),
+    };
+    ReviewRow {
+        status,
+        lens: lens.name.clone(),
+        checked: lens.summary.clone(),
+        reviewers: reviewer_parts(judged, roster),
+        reason,
+        detail,
+    }
+}
+
+/// Every distinct reason a judged attempt carries, in the order judged.
+fn reviewer_reasons(judged: &[Judged]) -> Vec<String> {
+    let mut reasons: Vec<String> = Vec::new();
+    for attempt in judged {
+        let Some(reason) = &attempt.lens_answer.reason else {
+            continue;
+        };
+        let reason = reason.trim();
+        if reason.is_empty() || reasons.iter().any(|seen| seen == reason) {
+            continue;
+        }
+        reasons.push(reason.to_string());
+    }
+    reasons
+}
+
+/// The could-not-run reason: the verdict's own reason, then any reviewer
+/// reason it does not already name. Both have already been redacted.
+fn lens_reason(verdict: &LensVerdict, judged: &[Judged]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let LensVerdict::CouldNotRun(reason) = verdict {
+        let reason = reason.trim();
+        if !reason.is_empty() {
+            parts.push(reason.to_string());
+        }
+    }
+    for reason in reviewer_reasons(judged) {
+        if !parts.iter().any(|seen| seen.contains(&reason)) {
+            parts.push(reason);
+        }
+    }
+    parts.join("; ")
+}
+
+/// Every roster reviewer that took part in `judged`, in roster order. A
+/// reviewer that answered is named with its model even when another of its
+/// rounds did not count; a reviewer with no answered round says whether it
+/// was skipped or could not run.
+fn reviewer_parts(judged: &[Judged], roster: &[Reviewer]) -> Vec<ReviewerPart> {
+    let mut parts: Vec<ReviewerPart> = Vec::new();
+    for reviewer in roster {
+        let mut answered = false;
+        let mut skipped = false;
+        let mut model = None;
+        let mut seen = false;
+        for attempt in judged
+            .iter()
+            .filter(|attempt| attempt.lens_answer.reviewer == reviewer.name)
+        {
+            seen = true;
+            answered |= attempt.lens_answer.answer.is_some();
+            skipped |= attempt.result == "skipped";
+            if model.is_none() {
+                model.clone_from(&attempt.model);
+            }
+        }
+        if !seen {
+            continue;
+        }
+        let outcome = if answered {
+            ReviewerOutcome::Answered
+        } else if skipped {
+            ReviewerOutcome::Skipped
+        } else {
+            ReviewerOutcome::CouldNotRun
+        };
+        parts.push(ReviewerPart {
+            name: reviewer.name.clone(),
+            model,
+            outcome,
+        });
+    }
+    parts
+}
+
+/// One lens's verdict, rendered for a journal event's `lenses` list. `interim`
+/// names the interim policy on a `Pass` or `Fail`: it is true when exactly one
+/// family answered, so that family's own critical round counted toward the
+/// lens (see [`CRITICAL_ROUND`]).
 fn verdict_label(verdict: &LensVerdict, interim: bool) -> String {
     let interim = if interim {
         ", interim policy: one family available"

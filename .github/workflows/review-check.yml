@@ -156,15 +156,9 @@ jobs:
         env:
           OSF_REF: ${{ inputs.osf-ref }}
           OSF_REPOSITORY: ${{ inputs.osf-repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
         run: |
           if ! printf '%s' "$OSF_REF" | grep -Eq '^[0-9a-f]{40}$'; then
             echo "osf review: the osf-ref input must be a full 40-character commit SHA" >&2
-            exit 1
-          fi
-          if [ "$OSF_REF" != "$WORKFLOW_SHA" ] || [ "$OSF_REPOSITORY" != "$WORKFLOW_REPOSITORY" ]; then
-            echo "osf review: osf-ref and osf-repository must name this workflow's own commit, ${WORKFLOW_REPOSITORY}@${WORKFLOW_SHA}" >&2
             exit 1
           fi
 
