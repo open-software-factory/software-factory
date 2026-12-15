@@ -821,6 +821,61 @@ impl GhClient for RealGh {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    fn view_pr_state(&self, repo: &str, pr: &str) -> Result<String, StatusError> {
+        let output = Command::new("gh")
+            .args([
+                "pr",
+                "view",
+                pr,
+                "--repo",
+                repo,
+                "--json",
+                "number,state,isDraft,mergeable,baseRefName,headRefName,body,url",
+            ])
+            .output()
+            .map_err(|e| StatusError::new(format!("cannot run gh: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(StatusError::new(format!(
+                "gh pr view failed for {repo}#{pr}: {}",
+                stderr.trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn view_review_threads(&self, repo: &str, pr: &str) -> Result<String, StatusError> {
+        let (owner, name) = repo
+            .split_once('/')
+            .ok_or_else(|| StatusError::new(format!("the repository {repo} is not owner/name")))?;
+        let number: u64 = pr.parse().map_err(|_| {
+            StatusError::new(format!("the pull request selector {pr} is not a number"))
+        })?;
+        let output = Command::new("gh")
+            .args([
+                "api",
+                "graphql",
+                "-f",
+                &format!("query={}", crate::pr_doctor::REVIEW_THREADS_QUERY),
+                "-f",
+                &format!("owner={owner}"),
+                "-f",
+                &format!("name={name}"),
+                "-F",
+                &format!("number={number}"),
+            ])
+            .output()
+            .map_err(|e| StatusError::new(format!("cannot run gh: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(StatusError::new(format!(
+                "gh api graphql failed for {repo}#{pr}: {}",
+                stderr.trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
     fn edit_body(&self, repo: &str, pr: &str, body: &str) -> Result<(), StatusError> {
         let base = std::env::temp_dir(); // osf: temp-dir allowed, gh needs a real file path
         let tmp = base.join(format!("osf-status-{}.md", std::process::id()));
@@ -950,6 +1005,14 @@ mod tests {
                 Some(e) => Err(StatusError::new(e.clone())),
                 None => Ok(self.checks.clone()),
             }
+        }
+
+        fn view_pr_state(&self, _repo: &str, _pr: &str) -> Result<String, StatusError> {
+            unreachable!("write_status_block never reads the pull request state")
+        }
+
+        fn view_review_threads(&self, _repo: &str, _pr: &str) -> Result<String, StatusError> {
+            unreachable!("write_status_block never reads the review threads")
         }
 
         fn edit_body(&self, repo: &str, pr: &str, body: &str) -> Result<(), StatusError> {
