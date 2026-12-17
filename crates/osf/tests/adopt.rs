@@ -204,6 +204,46 @@ fn an_unmanaged_file_is_refused_and_force_replaces_it() {
 }
 
 #[test]
+fn a_hash_comment_block_is_updated_around_adopter_text() {
+    let repo = repo_with_rust("adopt-hash-block");
+    apply(&repo.dir, &options()).expect("the first adopt applies");
+    let path = repo.dir.join("scripts/install-osf-hooks.sh");
+    let script = std::fs::read_to_string(&path).expect("the script reads");
+    std::fs::write(&path, format!("{script}\n# Adopter-owned note.\n")).expect("the note writes");
+
+    let mut next = options();
+    next.factory_ref = Some(REF2.to_string());
+    apply(&repo.dir, &next).expect("the update applies");
+
+    let script = read(&repo, "scripts/install-osf-hooks.sh");
+    assert!(
+        script.contains("# Adopter-owned note."),
+        "the note survives: {script}"
+    );
+    assert!(
+        script.contains(&format!("# osf:hooks:start version=1 ref={REF2}")),
+        "the managed hash block moves to the new ref: {script}"
+    );
+    assert!(
+        !script.contains(REF),
+        "the old ref is gone from the managed hash block: {script}"
+    );
+}
+
+#[test]
+fn a_duplicated_hash_marker_pair_is_reported_as_unmanaged() {
+    let repo = repo_with_rust("adopt-malformed-hash");
+    apply(&repo.dir, &options()).expect("the first adopt applies");
+    let path = repo.dir.join("scripts/install-osf-hooks.sh");
+    let script = std::fs::read_to_string(&path).expect("the script reads");
+    std::fs::write(&path, format!("{script}{script}")).expect("the duplicate writes");
+
+    let report = check(&repo.dir, &Options::default()).expect("the check runs");
+    assert!(report.failed, "a malformed marker pair fails the check");
+    assert_eq!(check_component(&report, "hooks").state, State::Unmanaged);
+}
+
+#[test]
 fn a_dry_run_writes_nothing() {
     let repo = repo_with_rust("adopt-dry-run");
     let mut dry = options();

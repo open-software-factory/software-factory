@@ -4,7 +4,7 @@
 //! except the two cases that exercise the `gh` composition through a fake
 //! client.
 
-use osf::marker;
+use osf::marker::{self, CommentStyle};
 use osf::pr_status::{self, GhClient, GhOutput, RenderInput, StatusError};
 use std::cell::RefCell;
 
@@ -394,11 +394,11 @@ fn strip_block(text: &str) -> String {
     let mut skipping = false;
     text.lines()
         .filter(|line| {
-            if marker::is_start_line(line, "status") {
+            if marker::is_start_line(CommentStyle::Html, line, "status") {
                 skipping = true;
                 return false;
             }
-            if marker::is_end_line(line, "status") {
+            if marker::is_end_line(CommentStyle::Html, line, "status") {
                 skipping = false;
                 return false;
             }

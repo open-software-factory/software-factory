@@ -2,8 +2,7 @@ use osf::pr_status::GhClient;
 use osf::{
     adopt, agents, answer, assets, changeset_risk, changeset_tests, check, checkpoint, config,
     exclude, forge, git, githooks, github, hook, journal, lints, pr_doctor, pr_status, pr_tree,
-    reducer,
-    review, review_run, review_table, reviewers, scan, section, verify,
+    reducer, review, review_run, review_table, reviewers, scan, section, verify,
 };
 
 use clap::parser::ValueSource;

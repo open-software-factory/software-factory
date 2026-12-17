@@ -47,7 +47,7 @@ const SCRIPTS: &[HookScript] = &[
 ];
 
 #[cfg(unix)]
-fn make_executable(path: &Path) -> Result<(), String> {
+pub(crate) fn make_executable(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
     let mut perms = std::fs::metadata(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?
@@ -58,7 +58,7 @@ fn make_executable(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-fn make_executable(_path: &Path) -> Result<(), String> {
+pub(crate) fn make_executable(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 

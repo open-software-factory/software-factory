@@ -8,9 +8,10 @@
 //! version. `check` compares the recorded state with the files on disk and
 //! exits non-zero on drift.
 
+use crate::githooks::make_executable;
+use crate::marker::{self, CommentStyle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::path::Path;
 
 /// The repository that holds the factory.
@@ -46,20 +47,11 @@ pub struct Options {
     pub force: bool,
 }
 
-/// How a managed file is fenced.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MarkerStyle {
-    /// `<!-- osf:NAME:start ... -->` ... `<!-- osf:NAME:end -->`
-    Html,
-    /// `# osf:NAME:start ...` ... `# osf:NAME:end`
-    Hash,
-}
-
 struct ManagedFile {
     path: &'static str,
     template: &'static str,
     marker_name: &'static str,
-    style: MarkerStyle,
+    style: CommentStyle,
     executable: bool,
 }
 
@@ -77,14 +69,14 @@ const HOOKS_FILES: &[ManagedFile] = &[
         path: "docs/osf-adoption.md",
         template: include_str!("../assets/adoption/docs-osf-adoption.md"),
         marker_name: "hooks",
-        style: MarkerStyle::Html,
+        style: CommentStyle::Html,
         executable: false,
     },
     ManagedFile {
         path: "scripts/install-osf-hooks.sh",
         template: include_str!("../assets/adoption/install-osf-hooks.sh"),
         marker_name: "hooks",
-        style: MarkerStyle::Hash,
+        style: CommentStyle::Hash,
         executable: true,
     },
 ];
@@ -93,7 +85,7 @@ const REVIEW_CALLER_FILES: &[ManagedFile] = &[ManagedFile {
     path: ".github/workflows/osf-review.yml",
     template: include_str!("../assets/adoption/osf-review.yml"),
     marker_name: REVIEW_CALLER_COMPONENT,
-    style: MarkerStyle::Hash,
+    style: CommentStyle::Hash,
     executable: false,
 }];
 
@@ -693,7 +685,15 @@ pub fn apply(root: &Path, options: &Options) -> Result<ApplyReport, String> {
                         let current = file.current.as_deref().ok_or_else(|| {
                             format!("cannot read {} to update it", file.rendered.file.path)
                         })?;
-                        let next = replace_block(current, &file.rendered)?;
+                        let next = marker::replace_block(
+                            file.rendered.file.style,
+                            current,
+                            file.rendered.file.marker_name,
+                            &file.rendered.block,
+                        )
+                        .map_err(|error| {
+                            format!("cannot update {}: {error:?}", file.rendered.file.path)
+                        })?;
                         write_text(
                             &root.join(file.rendered.file.path),
                             &next,
@@ -1034,7 +1034,7 @@ fn render_file(
         .replace("{{FACTORY_REPOSITORY}}", FACTORY_REPOSITORY)
         .replace("{{FACTORY_REF}}", reference)
         .replace("{{VERSION}}", &version.to_string());
-    let range = block_range(&full, file.style, file.marker_name).map_err(|error| {
+    let range = marker::block_range(file.style, &full, file.marker_name).map_err(|error| {
         format!(
             "the embedded template for {} has no usable osf:{} marker: {error:?}",
             file.path, file.marker_name
@@ -1059,16 +1059,16 @@ fn inspect_file(
         }
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     };
-    let range = match block_range(&text, rendered.file.style, rendered.file.marker_name) {
+    let range = match marker::block_range(rendered.file.style, &text, rendered.file.marker_name) {
         Ok(range) => range,
-        Err(BlockError::Missing) => {
+        Err(marker::BlockError::Missing) => {
             return Ok((
                 State::Unmanaged,
                 Some("present-unmanaged: no osf marker".to_string()),
                 Some(text),
             ));
         }
-        Err(BlockError::Malformed(detail)) => {
+        Err(marker::BlockError::Malformed(detail)) => {
             return Ok((
                 State::Unmanaged,
                 Some(format!("present-unmanaged: {detail}")),
@@ -1104,102 +1104,6 @@ fn normalize(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-#[derive(Debug)]
-enum BlockError {
-    Missing,
-    Malformed(String),
-}
-
-fn block_range(text: &str, style: MarkerStyle, name: &str) -> Result<Range<usize>, BlockError> {
-    let start_marker = match style {
-        MarkerStyle::Html => format!("<!-- osf:{name}:start"),
-        MarkerStyle::Hash => format!("# osf:{name}:start"),
-    };
-    let end_marker = match style {
-        MarkerStyle::Html => format!("<!-- osf:{name}:end -->"),
-        MarkerStyle::Hash => format!("# osf:{name}:end"),
-    };
-    let mut starts = 0_usize;
-    let mut ends = 0_usize;
-    let mut start = None;
-    let mut end = None;
-    let mut offset = 0_usize;
-    for line in text.split_inclusive('\n') {
-        let stripped = line.trim_end_matches(['\r', '\n']).trim();
-        if is_start(stripped, &start_marker, style) {
-            starts += 1;
-            if starts == 1 {
-                start = Some(offset);
-            }
-        }
-        if stripped == end_marker {
-            ends += 1;
-            if let Some(start_at) = start {
-                if offset >= start_at {
-                    end = Some(offset + line.len());
-                }
-            }
-        }
-        offset += line.len();
-    }
-    match (starts, ends) {
-        (0, 0) => Err(BlockError::Missing),
-        (0, _) => Err(BlockError::Malformed(
-            "an end marker has no start marker".to_string(),
-        )),
-        (_, 0) => Err(BlockError::Malformed(
-            "a start marker has no end marker".to_string(),
-        )),
-        (1, 1) => match (start, end) {
-            (Some(start_at), Some(end_at)) if end_at > start_at => Ok(Range {
-                start: start_at,
-                end: end_at,
-            }),
-            _ => Err(BlockError::Malformed(
-                "the marker pair is out of order".to_string(),
-            )),
-        },
-        (more_starts, _) if more_starts > 1 => Err(BlockError::Malformed(
-            "more than one start marker".to_string(),
-        )),
-        (_, more_ends) => Err(BlockError::Malformed(format!(
-            "more than one end marker ({more_ends})"
-        ))),
-    }
-}
-
-fn is_start(line: &str, marker: &str, style: MarkerStyle) -> bool {
-    let Some(rest) = line.strip_prefix(marker) else {
-        return false;
-    };
-    match style {
-        MarkerStyle::Html => rest.starts_with(' ') && line.ends_with("-->"),
-        MarkerStyle::Hash => rest.is_empty() || rest.starts_with(' '),
-    }
-}
-
-fn replace_block(text: &str, rendered: &RenderedFile) -> Result<String, String> {
-    let range = block_range(text, rendered.file.style, rendered.file.marker_name)
-        .map_err(|error| format!("cannot update {}: {error:?}", rendered.file.path))?;
-    let before = text.get(..range.start).ok_or_else(|| {
-        format!(
-            "cannot update {}: the start offset is not text",
-            rendered.file.path
-        )
-    })?;
-    let after = text.get(range.end..).ok_or_else(|| {
-        format!(
-            "cannot update {}: the end offset is not text",
-            rendered.file.path
-        )
-    })?;
-    let mut next = String::with_capacity(text.len());
-    next.push_str(before);
-    next.push_str(&rendered.block);
-    next.push_str(after);
-    Ok(next)
-}
-
 fn write_text(path: &Path, text: &str, executable: bool) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -1210,22 +1114,6 @@ fn write_text(path: &Path, text: &str, executable: bool) -> Result<(), String> {
     if executable {
         make_executable(path)?;
     }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn make_executable(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mut permissions = std::fs::metadata(path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?
-        .permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(path, permissions)
-        .map_err(|error| format!("cannot make {} executable: {error}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn make_executable(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
@@ -1263,15 +1151,15 @@ mod tests {
 
     #[test]
     fn a_lookalike_start_marker_is_not_a_marker() {
-        assert!(block_range(
+        assert!(marker::block_range(
+            CommentStyle::Hash,
             "# osf:hooks:starter\n# osf:hooks:end\n",
-            MarkerStyle::Hash,
             "hooks"
         )
         .is_err());
-        assert!(block_range(
+        assert!(marker::block_range(
+            CommentStyle::Html,
             "<!-- osf:hooks:starting -->\n<!-- osf:hooks:end -->\n",
-            MarkerStyle::Html,
             "hooks"
         )
         .is_err());
@@ -1280,12 +1168,12 @@ mod tests {
     #[test]
     fn an_unpaired_marker_is_malformed() {
         assert!(matches!(
-            block_range("# osf:hooks:start\n", MarkerStyle::Hash, "hooks"),
-            Err(BlockError::Malformed(_))
+            marker::block_range(CommentStyle::Hash, "# osf:hooks:start\n", "hooks"),
+            Err(marker::BlockError::Malformed(_))
         ));
         assert!(matches!(
-            block_range("# osf:hooks:end\n", MarkerStyle::Hash, "hooks"),
-            Err(BlockError::Malformed(_))
+            marker::block_range(CommentStyle::Hash, "# osf:hooks:end\n", "hooks"),
+            Err(marker::BlockError::Malformed(_))
         ));
     }
 

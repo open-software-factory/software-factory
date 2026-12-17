@@ -9,7 +9,7 @@
 //! so a section name that happens to hold a regex metacharacter needs no
 //! escaping and cannot change what counts as a match.
 
-use crate::marker;
+use crate::marker::{self, CommentStyle};
 use regex::{Regex, RegexBuilder};
 use std::fmt;
 use std::process::Command;
@@ -94,12 +94,12 @@ pub fn apply(body: &str, name: &str, head: &str, content: &str) -> Result<String
     let trimmed = unwrapped.trim();
     let section = format!(
         "{}\n{trimmed}\n{}",
-        marker::start(name, head),
-        marker::end(name)
+        marker::start(CommentStyle::Html, name, head),
+        marker::end(CommentStyle::Html, name)
     );
 
-    let starts = marker::find_starts(body, name);
-    let ends = marker::find_ends(body, name);
+    let starts = marker::find_starts(CommentStyle::Html, body, name);
+    let ends = marker::find_ends(CommentStyle::Html, body, name);
 
     match (starts.as_slice(), ends.as_slice()) {
         ([], []) => {
@@ -233,7 +233,7 @@ mod tests {
     const HEAD: &str = "abc1234";
 
     fn start_marker(name: &str) -> String {
-        marker::start(name, HEAD)
+        marker::start(CommentStyle::Html, name, HEAD)
     }
 
     #[test]

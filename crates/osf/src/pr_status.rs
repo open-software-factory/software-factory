@@ -6,7 +6,7 @@
 //! description lives in `.github/PULL_REQUEST_TEMPLATE.md`; this module
 //! writes only the `osf:status` block of it.
 
-use crate::marker;
+use crate::marker::{self, CommentStyle};
 use regex::Regex;
 use serde_json::Value;
 use std::fmt::{self, Write as _};
@@ -91,7 +91,12 @@ pub fn render(input: &RenderInput) -> Result<String, StatusError> {
         review_override("--human-review", input.human_review)?.unwrap_or(human_details);
 
     let mut out = String::new();
-    writeln!(out, "{}", marker::start(NAME, input.head)).expect("writing to a string never fails");
+    writeln!(
+        out,
+        "{}",
+        marker::start(CommentStyle::Html, NAME, input.head)
+    )
+    .expect("writing to a string never fails");
     write!(
         out,
         "### Status at `{short}`\n\
@@ -141,7 +146,8 @@ pub fn render(input: &RenderInput) -> Result<String, StatusError> {
         )
         .expect("writing to a string never fails");
     }
-    writeln!(out, "{}", marker::end(NAME)).expect("writing to a string never fails");
+    writeln!(out, "{}", marker::end(CommentStyle::Html, NAME))
+        .expect("writing to a string never fails");
     Ok(out)
 }
 
@@ -544,13 +550,17 @@ fn logical_lines(text: &str) -> Vec<String> {
 /// The lines that are a status start marker, in either the current or the
 /// old style.
 fn start_positions(lines: &[String]) -> Vec<usize> {
-    positions(lines, |line| marker::is_start_line(line, NAME))
+    positions(lines, |line| {
+        marker::is_start_line(CommentStyle::Html, line, NAME)
+    })
 }
 
 /// The lines that are a status end marker, in either the current or the old
 /// style.
 fn end_positions(lines: &[String]) -> Vec<usize> {
-    positions(lines, |line| marker::is_end_line(line, NAME))
+    positions(lines, |line| {
+        marker::is_end_line(CommentStyle::Html, line, NAME)
+    })
 }
 
 fn positions(lines: &[String], is_marker: impl Fn(&str) -> bool) -> Vec<usize> {
