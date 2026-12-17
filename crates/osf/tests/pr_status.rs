@@ -672,6 +672,14 @@ impl GhClient for FakeGh {
         unreachable!("apply never asks for checks")
     }
 
+    fn view_pr_state(&self, _repo: &str, _pr: &str) -> Result<String, StatusError> {
+        unreachable!("apply never asks for the pull request's state")
+    }
+
+    fn view_review_threads(&self, _repo: &str, _pr: &str) -> Result<String, StatusError> {
+        unreachable!("apply never asks for review threads")
+    }
+
     fn edit_body(&self, repo: &str, pr: &str, body: &str) -> Result<(), StatusError> {
         self.calls.borrow_mut().push(format!("edit {repo}#{pr}"));
         *self.edited.borrow_mut() = Some(body.to_string());
