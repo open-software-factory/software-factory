@@ -268,10 +268,6 @@ impl FakeGh {
             .expect("summary update failure fixture writes");
     }
 
-    fn set_reviews(&self, json: &str) {
-        fs::write(self.dir.join("reviews.json"), json).expect("reviews fixture writes");
-    }
-
     fn set_review_page(&self, page: u32, json: &str) {
         fs::write(self.dir.join(format!("reviews-{page}.json")), json)
             .expect("reviews page fixture writes");
@@ -404,7 +400,6 @@ fn review_post_posts_one_native_review() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
-            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
@@ -561,9 +556,7 @@ fn review_post_falls_back_to_an_advisory_comment_on_a_self_review_refusal() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
-            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
-            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
@@ -595,7 +588,6 @@ fn review_post_reports_a_post_failure_with_exit_1() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
-            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
@@ -605,9 +597,8 @@ fn review_post_reports_a_post_failure_with_exit_1() {
 fn review_post_treats_a_5xx_that_committed_the_review_as_posted() {
     let fake = FakeGh::new("review-post-5xx-committed", "");
     fake.fail_first_api("gh: Server Error (HTTP 502)\n");
-    fake.set_review_page(1, "[[]]");
     fake.set_review_page(
-        2,
+        1,
         &format!(
             r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"cafe1234","body":"{REVIEW_MARKER}\n\n{REVIEW_POINTER}","user":{{"login":"osf[bot]"}}}}]]"#
         ),
@@ -638,29 +629,8 @@ fn review_post_treats_a_5xx_that_committed_the_review_as_posted() {
             .filter(|line| *line
                 == "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews")
             .count(),
-        2,
-        "looked up before posting and after the 5xx: {calls}"
-    );
-}
-
-#[test]
-fn review_post_reuses_an_existing_review_for_the_same_head_without_posting() {
-    let fake = FakeGh::new("review-post-existing", "");
-    fake.set_reviews(&format!(
-        r#"[[{{"id":99,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/99","commit_id":"cafe1234","body":"{REVIEW_MARKER}\n\n{REVIEW_POINTER}","user":{{"login":"osf[bot]"}}}}]]"#
-    ));
-    let home = isolated_home("forge-review-existing");
-    let output = review_post(&fake, &home, &[]);
-    assert_ok(&output);
-    assert!(
-        stdout_text(&output).contains("posted review 99: CHANGES_REQUESTED"),
-        "{}",
-        stdout_text(&output)
-    );
-    let calls = fake.calls();
-    assert!(
-        !calls.contains("api -X POST repos/open-software-factory/demo/pulls/7/reviews"),
-        "no second review posted: {calls}"
+        1,
+        "looked up after the 5xx: {calls}"
     );
 }
 
@@ -1075,9 +1045,7 @@ fn a_long_summary_stays_in_the_managed_comment_while_the_advisory_posts() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
-            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
-            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
@@ -1123,7 +1091,6 @@ fn review_post_reports_a_failure_with_empty_stderr() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
-            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
