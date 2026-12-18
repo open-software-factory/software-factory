@@ -65,6 +65,8 @@ fn first_adopt_writes_every_component_and_the_manifest() {
     let script = read(&repo, "scripts/install-osf-hooks.sh");
     assert!(script.contains("# osf:hooks:start"));
     assert!(script.contains(REF));
+    assert!(script.contains("osf hooks install --check"));
+    assert!(script.contains("osf hooks install failed"));
     let workflow = read(&repo, ".github/workflows/osf-review.yml");
     assert!(workflow.contains(&format!("review-check.yml@{REF}")));
     assert!(workflow.contains("OSF_REVIEW_VERIFIER_APP_ID"));
@@ -221,7 +223,7 @@ fn a_hash_comment_block_is_updated_around_adopter_text() {
         "the note survives: {script}"
     );
     assert!(
-        script.contains(&format!("# osf:hooks:start version=1 ref={REF2}")),
+        script.contains(&format!("# osf:hooks:start version=2 ref={REF2}")),
         "the managed hash block moves to the new ref: {script}"
     );
     assert!(
