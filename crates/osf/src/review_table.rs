@@ -57,17 +57,17 @@ pub struct ReviewerPart {
 }
 
 impl ReviewerPart {
-    /// The cell text: the harness and model, or the word that says why there
-    /// is no model to name.
+    /// The cell text: the harness, its explicit state on the lens, and the
+    /// model when it answered and the roster pinned one.
     #[must_use]
     pub fn label(&self) -> String {
         match self.outcome {
             ReviewerOutcome::Answered => match &self.model {
-                Some(model) => format!("{} / {model}", self.name),
-                None => format!("{} / model not pinned", self.name),
+                Some(model) => format!("{}: answered ({model})", self.name),
+                None => format!("{}: answered (model not pinned)", self.name),
             },
-            ReviewerOutcome::Skipped => format!("{} (skipped)", self.name),
-            ReviewerOutcome::CouldNotRun => format!("{} (could not run)", self.name),
+            ReviewerOutcome::Skipped => format!("{}: skipped", self.name),
+            ReviewerOutcome::CouldNotRun => format!("{}: could not run", self.name),
         }
     }
 }
@@ -114,6 +114,9 @@ pub fn markdown(rows: &[ReviewRow]) -> String {
             cell(&row.reason)
         );
     }
+    if !rows.is_empty() {
+        let _ = write!(out, "\n{}\n", reviewer_note(rows));
+    }
     out
 }
 
@@ -135,7 +138,34 @@ pub fn terminal(rows: &[ReviewRow]) -> String {
             let _ = writeln!(out, "   reason: {}", one_line(&row.reason));
         }
     }
+    if !rows.is_empty() {
+        let _ = writeln!(out, "\n{}", reviewer_note(rows));
+    }
     out
+}
+
+/// The note under the table and the terminal blocks: who answered, and that
+/// the reviewers that did not answer decided no lens status.
+fn reviewer_note(rows: &[ReviewRow]) -> String {
+    let mut answered: Vec<&str> = Vec::new();
+    for row in rows {
+        for part in &row.reviewers {
+            if part.outcome == ReviewerOutcome::Answered
+                && !answered.iter().any(|name| *name == part.name)
+            {
+                answered.push(&part.name);
+            }
+        }
+    }
+    let names = if answered.is_empty() {
+        "none".to_string()
+    } else {
+        answered.join(", ")
+    };
+    format!(
+        "Reviewers that answered: {names}. Reviewers that did not answer \
+         (could not run or skipped) did not decide the lens status."
+    )
 }
 
 /// The reviewer column, with each reviewer on its own line in Markdown.
@@ -242,7 +272,10 @@ mod tests {
     fn a_pass_row_names_the_status_in_words_and_leaves_the_reason_empty() {
         let table = markdown(&[row(RowStatus::Pass, "")]);
         assert!(table.contains("| ✅ pass | correctness |"), "{table}");
-        assert!(table.contains("codex / example-code-1"), "{table}");
+        assert!(
+            table.contains("codex: answered (example-code-1)"),
+            "{table}"
+        );
         assert!(table.contains("|  |\n"), "{table}");
     }
 
@@ -262,9 +295,16 @@ mod tests {
         row.reviewers = vec![part("claude", None, ReviewerOutcome::Skipped)];
         let table = markdown(&[row]);
         assert!(table.contains("| ⏭️ skipped |"), "{table}");
-        assert!(table.contains("claude (skipped)"), "{table}");
+        assert!(table.contains("claude: skipped"), "{table}");
         assert!(
             table.contains("same model family as the builder"),
+            "{table}"
+        );
+        assert!(
+            table.contains(
+                "Reviewers that answered: none. Reviewers that did not answer \
+                 (could not run or skipped) did not decide the lens status."
+            ),
             "{table}"
         );
     }
@@ -275,7 +315,7 @@ mod tests {
         row.reviewers = vec![part("codex", None, ReviewerOutcome::CouldNotRun)];
         let table = markdown(&[row]);
         assert!(table.contains("| ⚠️ could-not-run |"), "{table}");
-        assert!(table.contains("codex (could not run)"), "{table}");
+        assert!(table.contains("codex: could not run"), "{table}");
         assert!(table.contains("no family answered 2 rounds"), "{table}");
     }
 
@@ -289,9 +329,77 @@ mod tests {
         let table = markdown(&[row]);
         assert_eq!(table.matches("| correctness |").count(), 1, "{table}");
         assert!(
-            table.contains("codex / example-code-1<br>claude / example-code-2"),
+            table.contains("codex: answered (example-code-1)<br>claude: answered (example-code-2)"),
             "{table}"
         );
+    }
+
+    #[test]
+    fn one_answering_and_two_unavailable_reviewers_keep_the_lens_status_and_say_who_decided_it() {
+        let mut row = row(RowStatus::Pass, "");
+        row.reviewers = vec![
+            part("claude", Some("example-model"), ReviewerOutcome::Answered),
+            part("opencode", None, ReviewerOutcome::CouldNotRun),
+            part("codex", None, ReviewerOutcome::Skipped),
+        ];
+        let table = markdown(&[row.clone()]);
+        assert!(table.contains("| ✅ pass | correctness |"), "{table}");
+        assert!(
+            table.contains("claude: answered (example-model)"),
+            "{table}"
+        );
+        assert!(table.contains("opencode: could not run"), "{table}");
+        assert!(table.contains("codex: skipped"), "{table}");
+        assert!(
+            table.contains(
+                "Reviewers that answered: claude. Reviewers that did not answer \
+                 (could not run or skipped) did not decide the lens status."
+            ),
+            "{table}"
+        );
+        let text = terminal(&[row]);
+        assert!(text.contains("claude: answered (example-model)"), "{text}");
+        assert!(text.contains("opencode: could not run"), "{text}");
+        assert!(text.contains("codex: skipped"), "{text}");
+        assert!(text.contains("Reviewers that answered: claude."), "{text}");
+    }
+
+    #[test]
+    fn all_reviewers_unavailable_says_none_answered_and_keeps_the_status() {
+        let mut row = row(RowStatus::CouldNotRun, "no family answered 2 rounds");
+        row.reviewers = vec![
+            part("claude", None, ReviewerOutcome::CouldNotRun),
+            part("opencode", None, ReviewerOutcome::CouldNotRun),
+        ];
+        let table = markdown(&[row]);
+        assert!(table.contains("| ⚠️ could-not-run |"), "{table}");
+        assert!(table.contains("claude: could not run"), "{table}");
+        assert!(table.contains("opencode: could not run"), "{table}");
+        assert!(
+            table.contains(
+                "Reviewers that answered: none. Reviewers that did not answer \
+                 (could not run or skipped) did not decide the lens status."
+            ),
+            "{table}"
+        );
+    }
+
+    #[test]
+    fn an_unanswered_reviewer_does_not_turn_a_fail_row_into_could_not_run() {
+        let mut row = row(RowStatus::Fail, "2 blocker findings");
+        row.reviewers = vec![
+            part("claude", Some("example-model"), ReviewerOutcome::Answered),
+            part("opencode", None, ReviewerOutcome::CouldNotRun),
+        ];
+        let table = markdown(&[row.clone()]);
+        assert!(table.contains("| ❌ fail |"), "{table}");
+        assert!(
+            table.contains("claude: answered (example-model)"),
+            "{table}"
+        );
+        assert!(table.contains("opencode: could not run"), "{table}");
+        assert!(table.contains("| 2 blocker findings |"), "{table}");
+        assert!(terminal(&[row]).contains("Reviewers that answered: claude."));
     }
 
     #[test]
@@ -301,7 +409,11 @@ mod tests {
             table.contains("a \\| b c &lt;script&gt;&amp; next"),
             "{table}"
         );
-        let body = table.lines().skip(2).collect::<Vec<_>>();
+        let body = table
+            .lines()
+            .skip(2)
+            .take_while(|line| line.starts_with('|'))
+            .collect::<Vec<_>>();
         assert_eq!(body.len(), 1, "{table}");
     }
 
@@ -330,7 +442,7 @@ mod tests {
         );
         assert!(text.contains("   checked: Whether"), "{text}");
         assert!(
-            text.contains("   reviewer: codex / example-code-1"),
+            text.contains("   reviewer: codex: answered (example-code-1)"),
             "{text}"
         );
         assert!(!text.contains("reason:"), "{text}");

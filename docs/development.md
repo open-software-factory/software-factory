@@ -386,19 +386,30 @@ approval. The posted event and the exit code of `osf review run` and
 `osf review run` and `osf review reduce` print one block per lens, then
 the run's verdict line. A block starts with a marker and the status word,
 such as `✅ pass`, `❌ fail`, `⚠️ could-not-run` or `⏭️ skipped`, then names
-the lens, what it checked, every reviewer that took part and the reason the
-lens was skipped, could not run or failed. The reason is empty on a pass. A
-lens with several reviewers is one block, with the reviewers listed
-together.
+the lens, what it checked, every reviewer that took part with its explicit
+state, and the reason the lens was skipped, could not run or failed. The
+reason is empty on a pass. A lens with several reviewers is one block, with
+the reviewers listed together. The block ends with the same note as the
+table below: which reviewers answered, and that the reviewers that did not
+answer did not decide the lens status.
 
 `--post-to` writes the same result as a Markdown table with the columns
 Status, Lens, What it checked, Reviewer / model and Reason. The status cell
 holds the marker and the word, so the table reads without colour and for a
 screen reader. One lens is one row; its reviewers share the Reviewer /
-model cell, one per line. Every cell stays on one line and every pipe is
-escaped, so the table is valid in a review body and in a comment. A reason
-reaches the table only after the same redaction every other reviewer text
-goes through.
+model cell, one per line. A note under the table names the reviewers that
+answered and says that the reviewers that did not answer (could not run or
+skipped) did not decide the lens status. Every cell stays on one line and
+every pipe is escaped, so the table is valid in a review body and in a
+comment. A reason reaches the table only after the same redaction every
+other reviewer text goes through.
+
+The Status column and the status word always carry the lens verdict from the
+answering reviewers. A reviewer that could not run or was skipped does not
+change that verdict; its state appears only with its own name in the
+Reviewer / model cell. Each reviewer is named with an explicit state:
+`name: answered (model)`, `name: answered (model not pinned)`,
+`name: could not run` or `name: skipped`.
 
 The table and the block are renderings only. The journal's `review-answer`
 and `review-decision` events keep the same fields, and the exit code and
