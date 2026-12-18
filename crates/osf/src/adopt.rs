@@ -93,7 +93,7 @@ const REVIEW_CALLER_FILES: &[ManagedFile] = &[ManagedFile {
 pub const COMPONENTS: &[Component] = &[
     Component {
         id: "hooks",
-        version: 1,
+        version: 2,
         files: HOOKS_FILES,
     },
     Component {

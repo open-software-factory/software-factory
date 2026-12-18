@@ -54,7 +54,7 @@ files = [
     "docs/osf-adoption.md",
     "scripts/install-osf-hooks.sh",
 ]
-version = 1
+version = 2
 
 [components.review-caller]
 files = [".github/workflows/osf-review.yml"]

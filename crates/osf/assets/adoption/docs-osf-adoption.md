@@ -14,8 +14,9 @@ each machine that checks out this repository:
 scripts/install-osf-hooks.sh
 ```
 
-The installer calls `osf hooks install`. That command writes osf's own hook
-scripts and points `core.hooksPath` at them. The hook scripts call `osf`,
+The installer runs `osf hooks install` and then `osf hooks install --check`.
+Each failure prints a message and exits non-zero. The command writes osf's
+own hook scripts and points `core.hooksPath` at them. The hook scripts call `osf`,
 so `osf` must be on `PATH`. `osf doctor` reports a repository whose hooks
 are not installed.
 
