@@ -153,7 +153,7 @@ fn concurrency_is_per_pull_request_and_cancels_stale_work() {
     let text = workflow_text();
     assert!(text.contains("cancel-in-progress: true"));
     assert!(
-        text.contains("group: pr-doctor-${{ github.repository }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr || 'sweep' }}")
+        text.contains("group: pr-doctor-${{ github.repository }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr || github.run_id }}")
     );
     let run = job_body(&text, "run");
     assert!(

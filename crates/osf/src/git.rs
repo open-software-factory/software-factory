@@ -1073,6 +1073,23 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_authenticated_push_does_not_return_the_token() {
+        let dir = TempDir::new("git-push-redaction");
+        init_repo(&dir, false);
+        let error = push_with_token(
+            &dir,
+            "/nonexistent/osf-remote",
+            "HEAD:refs/heads/test",
+            "sk-secret-token",
+        )
+        .expect_err("the remote cannot be reached");
+        let text = error.to_string();
+        assert!(!text.contains("sk-secret-token"), "{text}");
+        assert!(!text.contains("AUTHORIZATION"), "{text}");
+        assert!(!text.contains("http.extraheader"), "{text}");
+    }
+
+    #[test]
     fn the_three_common_remote_shapes_parse_the_same_way() {
         for url in [
             "https://github.com/acme/tools.git",

@@ -73,7 +73,7 @@ permissions:
 # the sweep group, so two sweeps never run at once. A new event cancels an older
 # plan for the same pull request.
 concurrency:
-  group: pr-doctor-${{ github.repository }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr || 'sweep' }}
+  group: pr-doctor-${{ github.repository }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr || github.run_id }}
   cancel-in-progress: true
 
 jobs:
