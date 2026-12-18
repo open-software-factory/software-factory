@@ -289,6 +289,7 @@ jobs:
 
       - name: Save the pull request's event
         run: |
+          rm -rf out
           mkdir -p out
           chmod -R a+rwX out
           chmod +x bin/osf
@@ -405,6 +406,7 @@ jobs:
 
       - name: Save the pull request's event
         run: |
+          rm -rf out
           mkdir -p out
           chmod -R a+rwX out
           chmod +x bin/osf
@@ -515,6 +517,7 @@ jobs:
 
       - name: Save the pull request's event
         run: |
+          rm -rf out
           mkdir -p out
           chmod -R a+rwX out
           chmod +x bin/osf
@@ -632,6 +635,7 @@ jobs:
 
       - name: Make a writable folder for the review's own output
         run: |
+          rm -rf out
           mkdir -p out/runs
           chmod -R a+rwX out
           chmod +x bin/osf
