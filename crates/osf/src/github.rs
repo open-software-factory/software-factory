@@ -101,10 +101,13 @@ impl<C: GhClient + Send + Sync> Forge for GitHub<C> {
                 "the pull request selector '{selector}' is not a number"
             ))
         })?;
+        let comments: Vec<review::Comment> =
+            request.comments.iter().map(to_review_comment).collect();
+        let body = review::with_review_marker(&request.body, &request.head_sha, &comments);
         let plan = review::Plan {
             verdict: to_review_verdict(request.verdict),
-            body: review::with_review_marker(&request.body, &request.head_sha),
-            comments: request.comments.iter().map(to_review_comment).collect(),
+            body,
+            comments,
             overflow: Vec::new(),
         };
         let repo = request.pull_request.repo.as_str();
@@ -578,7 +581,7 @@ fn existing_review(
     pr: u64,
     head_sha: &str,
     viewer_login: &dyn Fn() -> Option<String>,
-    expected_body: &str,
+    payload: &Value,
 ) -> Result<Option<review::PostAttempt>, String> {
     let argv = reviews_argv(repo, &pr.to_string());
     let out = client.run(&argv, None).map_err(|e| e.to_string())?;
@@ -588,11 +591,7 @@ fn existing_review(
             gh_failure_text(&out.status, &out.stdout, &out.stderr)
         ));
     }
-    if !review::has_review_marker(&out.stdout, head_sha)? {
-        return Ok(None);
-    }
-    let viewer = viewer_login();
-    review::find_existing_review(&out.stdout, head_sha, viewer.as_deref(), expected_body)
+    review::find_existing_review(&out.stdout, head_sha, viewer_login, payload)
 }
 
 /// Posts one review payload, first checking for the review an earlier
@@ -607,13 +606,16 @@ fn post_review_with_recovery(
     viewer_login: &dyn Fn() -> Option<String>,
     payload: &Value,
 ) -> review::PostAttempt {
+    match existing_review(client, repo, pr, head_sha, viewer_login, payload) {
+        Ok(Some(found)) => return found,
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("could not check for an existing review before posting: {e}; posting anyway");
+        }
+    }
     match post_review_attempt(client, repo, pr, payload) {
         review::PostAttempt::ServerError(error) => {
-            let expected_body = payload
-                .get("body")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            match existing_review(client, repo, pr, head_sha, viewer_login, expected_body) {
+            match existing_review(client, repo, pr, head_sha, viewer_login, payload) {
                 Ok(Some(found)) => found,
                 Ok(None) => review::PostAttempt::ServerError(error),
                 Err(e) => review::PostAttempt::Error(format!(
@@ -1925,11 +1927,33 @@ mod tests {
         calls.get(index).expect("the expected run call")
     }
 
-    /// A review list holding one committed review for `head` with `marker`.
-    fn committed_review_list(head: &str, marker: &str) -> String {
-        format!(
-            r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"{head}","body":"{marker}\n\nSummary.\n","user":{{"login":"bot"}}}}]]"#
-        )
+    /// The inline comments of [`new_review`], as review comments.
+    fn new_review_comments() -> Vec<review::Comment> {
+        new_review()
+            .comments
+            .iter()
+            .map(to_review_comment)
+            .collect()
+    }
+
+    /// The exact body [`post_review`] sends for [`new_review`].
+    fn new_review_body() -> String {
+        let request = new_review();
+        review::with_review_marker(&request.body, &request.head_sha, &new_review_comments())
+    }
+
+    /// A review list holding one committed review for `head` with the exact
+    /// `state`, `body`, and `author`.
+    fn committed_review_list(head: &str, state: &str, body: &str, author: &str) -> String {
+        serde_json::json!([[{
+            "id": 42,
+            "state": state,
+            "html_url": "https://example.invalid/r/42",
+            "commit_id": head,
+            "body": body,
+            "user": {"login": author},
+        }]])
+        .to_string()
     }
 
     #[test]
@@ -2025,9 +2049,12 @@ mod tests {
 
     #[test]
     fn post_review_posts_a_native_review_through_the_client() {
-        let github = GitHub::new(fake_with_runs(vec![Ok(gh_ok(
-            r#"{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42"}"#,
-        ))]));
+        let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_ok("[[]]")),
+            Ok(gh_ok(
+                r#"{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42"}"#,
+            )),
+        ]));
         let posted = github.post_review(&new_review()).expect("posts");
         assert_eq!(
             posted,
@@ -2041,28 +2068,34 @@ mod tests {
             }
         );
         let calls = lock(&github.client.run_calls);
-        assert_eq!(calls.len(), 1, "one run call: {calls:?}");
-        assert_eq!(call_at(&calls, 0).0, review_argv());
-        let payload = call_at(&calls, 0).1.clone().unwrap_or_default();
+        assert_eq!(calls.len(), 2, "lookup then post: {calls:?}");
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
+        assert_eq!(call_at(&calls, 1).0, review_argv());
+        let payload = call_at(&calls, 1).1.clone().unwrap_or_default();
         assert!(
-            payload.contains(&review::review_marker("abc123")),
+            payload.contains(&review::review_marker("abc123", &new_review_comments())),
             "payload: {payload}"
         );
     }
 
     #[test]
     fn post_review_posts_a_comment_verdict_as_a_comment_review() {
-        let github = GitHub::new(fake_with_runs(vec![Ok(gh_ok(
-            r#"{"id":44,"state":"COMMENTED","html_url":"https://example.invalid/r/44"}"#,
-        ))]));
+        let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_ok("[[]]")),
+            Ok(gh_ok(
+                r#"{"id":44,"state":"COMMENTED","html_url":"https://example.invalid/r/44"}"#,
+            )),
+        ]));
         let mut request = new_review();
         request.verdict = Verdict::Comment;
         let posted = github.post_review(&request).expect("posts");
         assert_eq!(posted.verdict, Verdict::Comment);
         assert!(!posted.advisory);
         let calls = lock(&github.client.run_calls);
-        assert_eq!(calls.len(), 1, "one run call: {calls:?}");
-        let (_args, stdin) = calls.first().expect("the post call");
+        assert_eq!(calls.len(), 2, "lookup then post: {calls:?}");
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
+        assert_eq!(call_at(&calls, 1).0, review_argv());
+        let (_args, stdin) = call_at(&calls, 1);
         let payload = stdin.clone().unwrap_or_default();
         assert!(
             payload.contains("\"event\":\"COMMENT\""),
@@ -2073,11 +2106,13 @@ mod tests {
     #[test]
     fn post_review_falls_back_to_an_advisory_comment_through_the_client() {
         let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_ok("[[]]")),
             Ok(gh_fail(
                 "exit status: 1",
                 "",
                 "gh: Review cannot be requested on your own pull request (HTTP 422)",
             )),
+            Ok(gh_ok("[[]]")),
             Ok(gh_ok(
                 r#"{"id":43,"state":"COMMENTED","html_url":"https://example.invalid/r/43"}"#,
             )),
@@ -2095,16 +2130,77 @@ mod tests {
             }
         );
         let calls = lock(&github.client.run_calls);
-        assert_eq!(calls.len(), 2, "two run calls: {calls:?}");
-        assert_eq!(call_at(&calls, 0).0, review_argv());
+        assert_eq!(calls.len(), 4, "two lookups and two posts: {calls:?}");
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
+        assert_eq!(call_at(&calls, 1).0, review_argv());
+        assert_eq!(call_at(&calls, 2).0, reviews_argv_for_test());
+        assert_eq!(call_at(&calls, 3).0, review_argv());
+    }
+
+    #[test]
+    fn post_review_reuses_a_review_already_committed_for_the_head() {
+        let list = committed_review_list("abc123", "CHANGES_REQUESTED", &new_review_body(), "bot");
+        let github = GitHub::new(fake_with_runs(vec![Ok(gh_ok(&list)), Ok(gh_ok("bot"))]));
+        let posted = github
+            .post_review(&new_review())
+            .expect("reports as posted");
+        assert_eq!(posted.id, "42");
+        assert!(!posted.advisory);
+        let calls = lock(&github.client.run_calls);
+        assert_eq!(
+            calls.len(),
+            2,
+            "lookup and author check, no POST: {calls:?}"
+        );
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
+        assert!(calls.iter().all(|(args, _)| args != &review_argv()));
+    }
+
+    #[test]
+    fn post_review_does_not_reuse_a_review_with_a_different_verdict() {
+        let list = committed_review_list("abc123", "APPROVED", &new_review_body(), "bot");
+        let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_ok(&list)),
+            Ok(gh_ok(
+                r#"{"id":43,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/43"}"#,
+            )),
+        ]));
+        let posted = github.post_review(&new_review()).expect("posts");
+        assert_eq!(posted.id, "43");
+        let calls = lock(&github.client.run_calls);
+        assert_eq!(calls.len(), 2, "lookup then post: {calls:?}");
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
+        assert_eq!(call_at(&calls, 1).0, review_argv());
+    }
+
+    #[test]
+    fn post_review_does_not_reuse_a_review_with_different_comments() {
+        let other_comments = vec![review::Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "different fix".to_string(),
+        }];
+        let other_body = review::with_review_marker("Summary.\n", "abc123", &other_comments);
+        let list = committed_review_list("abc123", "CHANGES_REQUESTED", &other_body, "bot");
+        let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_ok(&list)),
+            Ok(gh_ok(
+                r#"{"id":43,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/43"}"#,
+            )),
+        ]));
+        let posted = github.post_review(&new_review()).expect("posts");
+        assert_eq!(posted.id, "43");
+        let calls = lock(&github.client.run_calls);
+        assert_eq!(calls.len(), 2, "lookup then post: {calls:?}");
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
         assert_eq!(call_at(&calls, 1).0, review_argv());
     }
 
     #[test]
     fn post_review_treats_a_5xx_that_committed_the_review_as_posted() {
-        let marker = review::review_marker("abc123");
-        let list = committed_review_list("abc123", &marker);
+        let list = committed_review_list("abc123", "CHANGES_REQUESTED", &new_review_body(), "bot");
         let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_ok("[[]]")),
             Ok(gh_fail("exit status: 1", "gh: Server Error", " (HTTP 502)")),
             Ok(gh_ok(&list)),
             Ok(gh_ok("bot")),
@@ -2115,21 +2211,27 @@ mod tests {
         assert_eq!(posted.id, "42");
         assert_eq!(posted.state, "CHANGES_REQUESTED");
         let calls = lock(&github.client.run_calls);
-        assert_eq!(calls.len(), 3, "one POST and one lookup: {calls:?}");
-        assert_eq!(call_at(&calls, 0).0, review_argv());
-        assert_eq!(call_at(&calls, 1).0, reviews_argv_for_test());
+        assert_eq!(
+            calls.len(),
+            4,
+            "lookup, POST, lookup, author check: {calls:?}"
+        );
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
+        assert_eq!(call_at(&calls, 1).0, review_argv());
+        assert_eq!(call_at(&calls, 2).0, reviews_argv_for_test());
     }
 
     #[test]
     fn post_review_does_not_retry_a_5xx_without_a_committed_review() {
         let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_ok("[[]]")),
             Ok(gh_fail("exit status: 1", "gh: Server Error", " (HTTP 502)")),
             Ok(gh_ok("[[]]")),
         ]));
         let error = github.post_review(&new_review()).expect_err("still fails");
         assert!(error.to_string().contains("Server Error"), "{error}");
         let calls = lock(&github.client.run_calls);
-        assert_eq!(calls.len(), 2, "one POST and one lookup: {calls:?}");
+        assert_eq!(calls.len(), 3, "lookup, POST, lookup: {calls:?}");
         assert_eq!(
             calls
                 .iter()
@@ -2138,6 +2240,36 @@ mod tests {
             1,
             "no duplicate POST: {calls:?}"
         );
+    }
+
+    #[test]
+    fn post_review_posts_when_the_preflight_read_fails() {
+        let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_fail("exit status: 1", "gh: Server Error", " (HTTP 502)")),
+            Ok(gh_ok(
+                r#"{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42"}"#,
+            )),
+        ]));
+        let posted = github.post_review(&new_review()).expect("still posts");
+        assert_eq!(posted.id, "42");
+        let calls = lock(&github.client.run_calls);
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
+        assert_eq!(call_at(&calls, 1).0, review_argv());
+    }
+
+    #[test]
+    fn post_review_posts_when_the_preflight_read_is_malformed() {
+        let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_ok("not json")),
+            Ok(gh_ok(
+                r#"{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42"}"#,
+            )),
+        ]));
+        let posted = github.post_review(&new_review()).expect("still posts");
+        assert_eq!(posted.id, "42");
+        let calls = lock(&github.client.run_calls);
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
+        assert_eq!(call_at(&calls, 1).0, review_argv());
     }
 
     #[test]

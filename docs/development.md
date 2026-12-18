@@ -388,11 +388,16 @@ heading instead of inline. The review body stays within its byte limit by
 listing what fits and counting the rest in the run's saved artifact. The
 verdict still comes from every posted finding, inline or in the body.
 
-Each posted review body carries a head marker. The marker match requires the review author to be the verifier, so a copied marker is ignored. Before posting, and again
-after an HTTP 5xx, `osf` looks for a review on the same head commit whose
-body carries that marker. When it finds one, it reports that review as
-posted and does not create another, so a 5xx that committed the review does
-not fail the job or duplicate the review. A 5xx with no such review, and
+Each posted review body carries a head marker that also fingerprints the
+review's inline comments. The marker match requires the review author to be
+the verifier, and a review is reused only when the head commit, exact body,
+verdict state, and inline comments all match the payload; a review with a
+different verdict or different comments is never reused. Before posting,
+and again after an HTTP 5xx, `osf` looks for a review on the same head
+commit that matches the exact payload. When it finds one, it reports that
+review as posted and does not create another, so a 5xx that committed the
+review does not fail the job or duplicate the review. A failed preflight
+lookup prints a warning and still posts. A 5xx with no matching review, and
 every non-5xx failure, keeps its existing failure behavior. This check
 covers the GitHub adapter's posting path and depends on the marker staying
 in the review body; a review posted by another tool or before this marker

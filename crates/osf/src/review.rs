@@ -11,11 +11,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 /// A byte budget on the final review or comment body. GitHub reads it, and
 /// a body over this is refused rather than silently truncated.
@@ -246,15 +248,41 @@ fn overflow_heading() -> String {
 }
 
 /// The marker every review this command posts carries, naming the head
-/// commit the review belongs to. It lets a retry find a review GitHub
-/// committed before returning HTTP 5xx.
+/// commit the review belongs to and fingerprinting its inline comments. It
+/// lets a retry find a review GitHub committed before returning HTTP 5xx,
+/// without reusing a review whose verdict or comments differ.
 const REVIEW_MARKER_PREFIX: &str = "<!-- osf-review head=";
 const REVIEW_MARKER_SUFFIX: &str = " -->";
 
-/// The marker for one head commit's review.
+/// The SHA-256 hex of the inline comments in order. Length prefixes keep two
+/// comment lists from sharing one byte layout.
+fn comments_fingerprint(comments: &[Comment]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"osf-review-comments-v1");
+    hasher.update((comments.len() as u64).to_le_bytes());
+    for comment in comments {
+        let path = comment.path.as_bytes();
+        let body = comment.body.as_bytes();
+        hasher.update((path.len() as u64).to_le_bytes());
+        hasher.update(path);
+        hasher.update(comment.line.to_le_bytes());
+        hasher.update((body.len() as u64).to_le_bytes());
+        hasher.update(body);
+    }
+    let mut out = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        write!(out, "{byte:02x}").expect("writing to a string never fails");
+    }
+    out
+}
+
+/// The marker for one head commit's review with these inline comments.
 #[must_use]
-pub fn review_marker(head_sha: &str) -> String {
-    format!("{REVIEW_MARKER_PREFIX}{head_sha}{REVIEW_MARKER_SUFFIX}")
+pub fn review_marker(head_sha: &str, comments: &[Comment]) -> String {
+    format!(
+        "{REVIEW_MARKER_PREFIX}{head_sha} comments={}{REVIEW_MARKER_SUFFIX}",
+        comments_fingerprint(comments)
+    )
 }
 
 /// The words every line counting unshown findings ends with.
@@ -463,8 +491,8 @@ pub fn plan_review_in_diff(
 /// The review body with the head marker in front when `body` does not
 /// already carry it, kept within [`BODY_LIMIT`].
 #[must_use]
-pub fn with_review_marker(body: &str, head_sha: &str) -> String {
-    let marker = review_marker(head_sha);
+pub fn with_review_marker(body: &str, head_sha: &str, comments: &[Comment]) -> String {
+    let marker = review_marker(head_sha, comments);
     if body.contains(&marker) {
         return body.to_string();
     }
@@ -477,8 +505,13 @@ pub fn with_review_marker(body: &str, head_sha: &str) -> String {
 /// findings that overflowed the inline batch under their own heading, and
 /// the head marker. Every part stays within [`BODY_LIMIT`].
 #[must_use]
-pub fn review_body(pointer: &str, overflow: &[Finding], head_sha: &str) -> String {
-    let prefix = format!("{}\n\n", review_marker(head_sha));
+pub fn review_body(
+    pointer: &str,
+    overflow: &[Finding],
+    head_sha: &str,
+    comments: &[Comment],
+) -> String {
+    let prefix = format!("{}\n\n", review_marker(head_sha, comments));
     let room = BODY_LIMIT.saturating_sub(prefix.len());
     let heading = overflow_heading();
     let findings: Vec<&Finding> = overflow.iter().collect();
@@ -656,52 +689,74 @@ pub fn classify_post_result(success: bool, output_text: &str) -> PostAttempt {
     }
 }
 
-/// Whether any review in the list response carries the head marker, regardless
-/// of author. The caller checks the author only when this is true.
-///
-/// # Errors
-/// Returns a message when the response is not JSON or is not a review list.
-pub fn has_review_marker(text: &str, head_sha: &str) -> Result<bool, String> {
-    let value: Value =
-        serde_json::from_str(text).map_err(|e| format!("cannot read the reviews: {e}"))?;
-    let pages: Vec<&Value> = match &value {
-        Value::Array(pages) if pages.iter().all(Value::is_array) => pages.iter().collect(),
-        page @ Value::Array(_) => vec![page],
-        _ => return Err("the reviews response is not an array".to_string()),
-    };
-    let marker = review_marker(head_sha);
-    for page in pages {
-        let Some(items) = page.as_array() else {
-            return Err("the reviews response is not an array".to_string());
-        };
-        for item in items {
-            if item.get("commit_id").and_then(Value::as_str) == Some(head_sha)
-                && item
-                    .get("body")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .contains(&marker)
-            {
-                return Ok(true);
-            }
-        }
+/// The review state GitHub reports for a posted review `event`.
+fn review_state_for_event(event: &str) -> Result<&'static str, String> {
+    match event {
+        "APPROVE" => Ok("APPROVED"),
+        "REQUEST_CHANGES" => Ok("CHANGES_REQUESTED"),
+        "COMMENT" => Ok("COMMENTED"),
+        other => Err(format!("unknown review event '{other}'")),
     }
-    Ok(false)
 }
 
-/// Finds a review already on the pull request for `head_sha` whose body
-/// carries this command's head marker. `text` is the review list response,
-/// either one page or the pages `gh api --paginate --slurp` returns.
+/// The inline comments in a review payload built by [`payload`].
+fn payload_comments(payload: &Value) -> Result<Vec<Comment>, String> {
+    let items = payload
+        .get("comments")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "the review payload has no comments array".to_string())?;
+    items
+        .iter()
+        .map(|item| {
+            let path = item
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "a review comment has no path".to_string())?;
+            let line = item
+                .get("line")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "a review comment has no line".to_string())?;
+            let body = item
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "a review comment has no body".to_string())?;
+            Ok(Comment {
+                path: path.to_string(),
+                line,
+                body: body.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Finds a review already on the pull request that matches the exact payload:
+/// the head commit, the review body, the verdict state, the inline comments
+/// named by their fingerprint in the marker, and the viewer as author.
+/// `text` is the review list response, either one page or the pages
+/// `gh api --paginate --slurp` returns. `viewer_login` is called only when a
+/// review matches everything else.
 ///
 /// # Errors
 /// Returns a message when the response is not JSON or is not a review list,
-/// or when a matching review has no id, state, or URL.
+/// when the payload lacks the fields [`payload`] writes, or when a matching
+/// review has no id, state, or URL.
 pub fn find_existing_review(
     text: &str,
     head_sha: &str,
-    viewer_login: Option<&str>,
-    expected_body: &str,
+    viewer_login: &dyn Fn() -> Option<String>,
+    payload: &Value,
 ) -> Result<Option<PostAttempt>, String> {
+    let expected_body = payload
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "the review payload has no body".to_string())?;
+    let event = payload
+        .get("event")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "the review payload has no event".to_string())?;
+    let expected_state = review_state_for_event(event)?;
+    let expected_comments = payload_comments(payload)?;
+    let marker = review_marker(head_sha, &expected_comments);
     let value: Value =
         serde_json::from_str(text).map_err(|e| format!("cannot read the reviews: {e}"))?;
     let pages: Vec<&Value> = match &value {
@@ -709,7 +764,7 @@ pub fn find_existing_review(
         page @ Value::Array(_) => vec![page],
         _ => return Err("the reviews response is not an array".to_string()),
     };
-    let marker = review_marker(head_sha);
+    let mut viewer: Option<Option<String>> = None;
     for page in pages {
         let Some(items) = page.as_array() else {
             return Err("the reviews response is not an array".to_string());
@@ -722,11 +777,18 @@ pub fn find_existing_review(
             if !body.contains(&marker) || body != expected_body {
                 continue;
             }
+            if item.get("state").and_then(Value::as_str) != Some(expected_state) {
+                continue;
+            }
             let author = item
                 .get("user")
                 .and_then(|user| user.get("login"))
                 .and_then(Value::as_str);
-            if viewer_login.is_none() || author != viewer_login {
+            let login = viewer.get_or_insert_with(viewer_login);
+            let Some(login) = login.as_deref() else {
+                continue;
+            };
+            if author != Some(login) {
                 continue;
             }
             let (id, state, url) = parse_review_value(item)?;
@@ -943,43 +1005,145 @@ mod tests {
 
     #[test]
     fn find_existing_review_matches_the_head_marker_and_not_another_review() {
-        let marker = review_marker("abc123");
-        let text = format!(
-            r#"[[
-              {{"id":1,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/1","commit_id":"other","body":"{marker}","user":{{"login":"other"}}}},
-              {{"id":2,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/2","commit_id":"abc123","body":"no marker","user":{{"login":"bot"}}}},
-              {{"id":4,"state":"APPROVED","html_url":"https://example.invalid/4","commit_id":"abc123","body":"{marker}","user":{{"login":"attacker"}}}},
-              {{"id":3,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/3","commit_id":"abc123","body":"pointer\n\n{marker}","user":{{"login":"bot"}}}}
-            ]]"#
-        );
+        let comments = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix this".to_string(),
+        }];
+        let marker = review_marker("abc123", &comments);
+        let matching_body = format!("pointer\n\n{marker}");
+        let expected = payload("abc123", &matching_body, "REQUEST_CHANGES", &comments);
+        let text = json!([[
+            {"id": 1, "state": "CHANGES_REQUESTED", "html_url": "https://example.invalid/1", "commit_id": "other", "body": matching_body, "user": {"login": "bot"}},
+            {"id": 2, "state": "CHANGES_REQUESTED", "html_url": "https://example.invalid/2", "commit_id": "abc123", "body": "no marker", "user": {"login": "bot"}},
+            {"id": 3, "state": "CHANGES_REQUESTED", "html_url": "https://example.invalid/3", "commit_id": "abc123", "body": matching_body, "user": {"login": "attacker"}},
+            {"id": 4, "state": "CHANGES_REQUESTED", "html_url": "https://example.invalid/4", "commit_id": "abc123", "body": matching_body, "user": {"login": "bot"}}
+        ]])
+        .to_string();
         assert_eq!(
-            find_existing_review(
-                &text,
-                "abc123",
-                Some("bot"),
-                &format!("pointer\n\n{marker}")
-            ),
+            find_existing_review(&text, "abc123", &|| Some("bot".to_string()), &expected),
             Ok(Some(PostAttempt::Success {
-                id: "3".to_string(),
+                id: "4".to_string(),
                 state: "CHANGES_REQUESTED".to_string(),
-                url: "https://example.invalid/3".to_string(),
+                url: "https://example.invalid/4".to_string(),
             }))
         );
+        let never =
+            || -> Option<String> { panic!("viewer lookup must wait for a matching review") };
         assert_eq!(
-            find_existing_review("[[]]", "abc123", Some("bot"), ""),
+            find_existing_review("[[]]", "abc123", &never, &expected),
             Ok(None)
         );
         assert_eq!(
-            find_existing_review("[]", "abc123", Some("bot"), ""),
+            find_existing_review("[]", "abc123", &never, &expected),
             Ok(None)
         );
-        let spoofed = format!(
-            r#"[[{{"id":4,"state":"APPROVED","html_url":"https://example.invalid/4","commit_id":"abc123","body":"{marker}","user":{{"login":"attacker"}}}}]]"#
+    }
+
+    #[test]
+    fn find_existing_review_requires_the_same_verdict() {
+        let comments = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix this".to_string(),
+        }];
+        let marker = review_marker("abc123", &comments);
+        let body = format!("pointer\n\n{marker}");
+        let expected = payload("abc123", &body, "REQUEST_CHANGES", &comments);
+        for state in ["APPROVED", "COMMENTED"] {
+            let text = json!([[{
+                "id": 5,
+                "state": state,
+                "html_url": "https://example.invalid/5",
+                "commit_id": "abc123",
+                "body": body,
+                "user": {"login": "bot"}
+            }]])
+            .to_string();
+            assert_eq!(
+                find_existing_review(&text, "abc123", &|| Some("bot".to_string()), &expected),
+                Ok(None),
+                "a review in state {state} must not be reused for REQUEST_CHANGES"
+            );
+        }
+    }
+
+    #[test]
+    fn find_existing_review_requires_the_same_inline_comments() {
+        let existing_comments = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix this".to_string(),
+        }];
+        let expected_comments = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix something else".to_string(),
+        }];
+        let existing_body = format!("pointer\n\n{}", review_marker("abc123", &existing_comments));
+        let expected_body = format!("pointer\n\n{}", review_marker("abc123", &expected_comments));
+        let expected = payload(
+            "abc123",
+            &expected_body,
+            "REQUEST_CHANGES",
+            &expected_comments,
         );
+        let text = json!([[{
+            "id": 6,
+            "state": "CHANGES_REQUESTED",
+            "html_url": "https://example.invalid/6",
+            "commit_id": "abc123",
+            "body": existing_body,
+            "user": {"login": "bot"}
+        }]])
+        .to_string();
         assert_eq!(
-            find_existing_review(&spoofed, "abc123", Some("bot"), marker.as_str()),
+            find_existing_review(&text, "abc123", &|| Some("bot".to_string()), &expected),
             Ok(None)
         );
+        assert_ne!(
+            review_marker("abc123", &existing_comments),
+            review_marker("abc123", &expected_comments)
+        );
+    }
+
+    #[test]
+    fn review_marker_fingerprints_every_inline_comment_field() {
+        let base = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix this".to_string(),
+        }];
+        let marker = review_marker("abc123", &base);
+        let variants = [
+            vec![Comment {
+                path: "OTHER.md".to_string(),
+                line: 1,
+                body: "fix this".to_string(),
+            }],
+            vec![Comment {
+                path: "README.md".to_string(),
+                line: 2,
+                body: "fix this".to_string(),
+            }],
+            vec![Comment {
+                path: "README.md".to_string(),
+                line: 1,
+                body: "fix that".to_string(),
+            }],
+            Vec::new(),
+            vec![
+                base.first().expect("one base comment").clone(),
+                Comment {
+                    path: "README.md".to_string(),
+                    line: 2,
+                    body: "another".to_string(),
+                },
+            ],
+        ];
+        for variant in variants {
+            assert_ne!(marker, review_marker("abc123", &variant), "{variant:?}");
+        }
     }
 
     #[test]
@@ -1510,8 +1674,11 @@ mod tests {
         assert!(plan.body.len() <= BODY_LIMIT, "{}", plan.body.len());
         assert_eq!(plan.verdict, Verdict::RequestChanges);
 
-        let body = review_body("See the summary.", &plan.overflow, "abc123");
-        assert!(body.starts_with(&review_marker("abc123")), "{body}");
+        let body = review_body("See the summary.", &plan.overflow, "abc123", &plan.comments);
+        assert!(
+            body.starts_with(&review_marker("abc123", &plan.comments)),
+            "{body}"
+        );
         assert!(body.contains("See the summary."), "{body}");
         assert!(
             body.contains("Findings moved out of inline comments"),
@@ -1546,7 +1713,7 @@ mod tests {
         )
         .expect("plans");
         assert_eq!(plan.comments.len(), 30);
-        let body = review_body("See the summary.", &plan.overflow, "abc123");
+        let body = review_body("See the summary.", &plan.overflow, "abc123", &plan.comments);
         assert!(body.len() <= BODY_LIMIT, "{}", body.len());
         assert!(body.contains("in-31"), "{body}");
         assert!(
@@ -1557,12 +1724,17 @@ mod tests {
 
     #[test]
     fn a_marker_is_added_once_and_the_body_stays_within_the_limit() {
-        let marker = review_marker("abc123");
-        let body = with_review_marker("Summary.", "abc123");
+        let comments = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix this".to_string(),
+        }];
+        let marker = review_marker("abc123", &comments);
+        let body = with_review_marker("Summary.", "abc123", &comments);
         assert!(body.starts_with(&marker), "{body}");
-        assert_eq!(with_review_marker(&body, "abc123"), body);
+        assert_eq!(with_review_marker(&body, "abc123", &comments), body);
         let long = "x".repeat(BODY_LIMIT + 100);
-        let cut = with_review_marker(&long, "abc123");
+        let cut = with_review_marker(&long, "abc123", &comments);
         assert!(cut.len() <= BODY_LIMIT, "{}", cut.len());
         assert!(cut.starts_with(&marker), "{cut}");
     }

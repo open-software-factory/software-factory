@@ -7,6 +7,7 @@
 mod common;
 
 use common::{isolated_home, run_osf_with_env, TempRepo};
+use osf::review::{review_marker, Comment};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -174,8 +175,19 @@ const SUMMARY_MARKDOWN: &str = "Summary line.\n";
 const MANAGED_SUMMARY_BODY: &str = "Summary line.\n\n**Findings outside the diff**\n- **hyg-01** (minor, maybe-fix) `AGENTS.md`: Add a note.";
 const REVIEW_POINTER: &str = "The review summary is kept in [the managed summary comment](https://example.invalid/c/100) and is updated in place.";
 const DRY_RUN_POINTER: &str = "The review summary is kept in the managed summary comment on this pull request and is updated in place.";
-const REVIEW_MARKER: &str = "<!-- osf-review head=cafe1234 -->";
 const COMMENT_BODY: &str = "**cor-01** · major · should-fix\n\nFix the loop.";
+
+fn default_review_comments() -> Vec<Comment> {
+    vec![Comment {
+        path: "src/lib.rs".to_string(),
+        line: 10,
+        body: COMMENT_BODY.to_string(),
+    }]
+}
+
+fn default_review_marker() -> String {
+    review_marker("cafe1234", &default_review_comments())
+}
 
 const APPLY_BODY: &str = "Existing text.\n";
 const STATUS_BLOCK: &str = concat!(
@@ -266,6 +278,10 @@ impl FakeGh {
     fn fail_summary_update(&self, stderr: &str) {
         fs::write(self.dir.join("summary-update-fail"), stderr)
             .expect("summary update failure fixture writes");
+    }
+
+    fn set_reviews(&self, json: &str) {
+        fs::write(self.dir.join("reviews.json"), json).expect("reviews fixture writes");
     }
 
     fn set_review_page(&self, page: u32, json: &str) {
@@ -385,6 +401,7 @@ fn review_post_posts_one_native_review() {
     let home = isolated_home("forge-review-native");
     let output = review_post(&fake, &home, &[]);
     assert_ok(&output);
+    let marker = default_review_marker();
     assert_eq!(
         stdout_text(&output),
         concat!(
@@ -400,6 +417,7 @@ fn review_post_posts_one_native_review() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
@@ -407,10 +425,7 @@ fn review_post_posts_one_native_review() {
         serde_json::from_str(&fake.saved_stdin(1)).expect("saved stdin is JSON");
     assert_eq!(
         saved,
-        expected_payload(
-            &format!("{REVIEW_MARKER}\n\n{REVIEW_POINTER}"),
-            "REQUEST_CHANGES"
-        )
+        expected_payload(&format!("{marker}\n\n{REVIEW_POINTER}"), "REQUEST_CHANGES")
     );
     let summary: serde_json::Value =
         serde_json::from_str(&fake.saved_summary_stdin(1)).expect("summary stdin is JSON");
@@ -538,6 +553,7 @@ fn review_post_falls_back_to_an_advisory_comment_on_a_self_review_refusal() {
     let home = isolated_home("forge-review-fallback");
     let output = review_post(&fake, &home, &[]);
     assert_ok(&output);
+    let marker = default_review_marker();
     assert_eq!(
         stdout_text(&output),
         concat!(
@@ -556,12 +572,14 @@ fn review_post_falls_back_to_an_advisory_comment_on_a_self_review_refusal() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
     let advisory_body = format!(
-        "**Verdict (advisory): REQUEST_CHANGES** — posted as a comment, because the reviewer and the author share one GitHub identity.\n\n{REVIEW_MARKER}\n\n{REVIEW_POINTER}"
+        "**Verdict (advisory): REQUEST_CHANGES** — posted as a comment, because the reviewer and the author share one GitHub identity.\n\n{marker}\n\n{REVIEW_POINTER}"
     );
     let saved: serde_json::Value =
         serde_json::from_str(&fake.saved_stdin(2)).expect("second stdin is JSON");
@@ -588,6 +606,7 @@ fn review_post_reports_a_post_failure_with_exit_1() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
@@ -597,10 +616,12 @@ fn review_post_reports_a_post_failure_with_exit_1() {
 fn review_post_treats_a_5xx_that_committed_the_review_as_posted() {
     let fake = FakeGh::new("review-post-5xx-committed", "");
     fake.fail_first_api("gh: Server Error (HTTP 502)\n");
+    let marker = default_review_marker();
+    fake.set_review_page(1, "[[]]");
     fake.set_review_page(
-        1,
+        2,
         &format!(
-            r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"cafe1234","body":"{REVIEW_MARKER}\n\n{REVIEW_POINTER}","user":{{"login":"osf[bot]"}}}}]]"#
+            r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"cafe1234","body":"{marker}\n\n{REVIEW_POINTER}","user":{{"login":"osf[bot]"}}}}]]"#
         ),
     );
     let home = isolated_home("forge-review-5xx-committed");
@@ -629,8 +650,81 @@ fn review_post_treats_a_5xx_that_committed_the_review_as_posted() {
             .filter(|line| *line
                 == "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews")
             .count(),
-        1,
-        "looked up after the 5xx: {calls}"
+        2,
+        "looked up before posting and after the 5xx: {calls}"
+    );
+}
+
+#[test]
+fn review_post_reuses_an_existing_review_with_the_same_payload() {
+    let fake = FakeGh::new("review-post-existing", "");
+    let marker = default_review_marker();
+    fake.set_reviews(&format!(
+        r#"[[{{"id":99,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/99","commit_id":"cafe1234","body":"{marker}\n\n{REVIEW_POINTER}","user":{{"login":"osf[bot]"}}}}]]"#
+    ));
+    let home = isolated_home("forge-review-existing");
+    let output = review_post(&fake, &home, &[]);
+    assert_ok(&output);
+    assert!(
+        stdout_text(&output).contains("posted review 99: CHANGES_REQUESTED"),
+        "{}",
+        stdout_text(&output)
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls.contains("api -X POST repos/open-software-factory/demo/pulls/7/reviews"),
+        "no second review posted: {calls}"
+    );
+}
+
+#[test]
+fn review_post_does_not_reuse_an_existing_review_with_a_different_verdict() {
+    let fake = FakeGh::new("review-post-different-verdict", "");
+    let marker = default_review_marker();
+    fake.set_reviews(&format!(
+        r#"[[{{"id":99,"state":"APPROVED","html_url":"https://example.invalid/r/99","commit_id":"cafe1234","body":"{marker}\n\n{REVIEW_POINTER}","user":{{"login":"osf[bot]"}}}}]]"#
+    ));
+    let home = isolated_home("forge-review-different-verdict");
+    let output = review_post(&fake, &home, &[]);
+    assert_ok(&output);
+    assert!(
+        stdout_text(&output).contains("posted review 42: CHANGES_REQUESTED"),
+        "{}",
+        stdout_text(&output)
+    );
+    let calls = fake.calls();
+    assert!(
+        calls.contains("api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -"),
+        "a review with another verdict is not reused: {calls}"
+    );
+}
+
+#[test]
+fn review_post_does_not_reuse_an_existing_review_with_different_comments() {
+    let fake = FakeGh::new("review-post-different-comments", "");
+    let other_marker = review_marker(
+        "cafe1234",
+        &[Comment {
+            path: "src/lib.rs".to_string(),
+            line: 10,
+            body: "**cor-01** · major · should-fix\n\ndifferent body.".to_string(),
+        }],
+    );
+    fake.set_reviews(&format!(
+        r#"[[{{"id":99,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/99","commit_id":"cafe1234","body":"{other_marker}\n\n{REVIEW_POINTER}","user":{{"login":"osf[bot]"}}}}]]"#
+    ));
+    let home = isolated_home("forge-review-different-comments");
+    let output = review_post(&fake, &home, &[]);
+    assert_ok(&output);
+    assert!(
+        stdout_text(&output).contains("posted review 42: CHANGES_REQUESTED"),
+        "{}",
+        stdout_text(&output)
+    );
+    let calls = fake.calls();
+    assert!(
+        calls.contains("api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -"),
+        "a review with other inline comments is not reused: {calls}"
     );
 }
 
@@ -687,7 +781,17 @@ fn review_post_caps_inline_comments_and_lists_the_overflow_in_the_review_body() 
         .get("body")
         .and_then(serde_json::Value::as_str)
         .expect("a review body");
-    assert!(body.starts_with(REVIEW_MARKER), "{body}");
+    let comments: Vec<Comment> = (1..=30)
+        .map(|n| Comment {
+            path: "src/lib.rs".to_string(),
+            line: 10,
+            body: format!("**in-{n}** · major · should-fix\n\nbody of in-{n}"),
+        })
+        .collect();
+    assert!(
+        body.starts_with(&review_marker("cafe1234", &comments)),
+        "{body}"
+    );
     assert!(
         body.contains("Findings moved out of inline comments"),
         "{body}"
@@ -703,8 +807,9 @@ fn review_post_dry_run_posts_nothing() {
     let home = isolated_home("forge-review-dry-run");
     let output = review_post(&fake, &home, &["--dry-run"]);
     assert_ok(&output);
+    let marker = default_review_marker();
     let pretty = serde_json::to_string_pretty(&expected_payload(
-        &format!("{REVIEW_MARKER}\n\n{DRY_RUN_POINTER}"),
+        &format!("{marker}\n\n{DRY_RUN_POINTER}"),
         "REQUEST_CHANGES",
     ))
     .expect("the payload serializes");
@@ -1023,6 +1128,7 @@ fn a_long_summary_stays_in_the_managed_comment_while_the_advisory_posts() {
     let home = isolated_home("forge-review-advisory-too-long");
     let summary = "x".repeat(1900);
     let output = review_post_with_summary(&fake, &home, &summary, &[]);
+    let marker = default_review_marker();
     assert_eq!(output.status.code(), Some(0));
     let stdout = stdout_text(&output);
     assert!(
@@ -1045,7 +1151,9 @@ fn a_long_summary_stays_in_the_managed_comment_while_the_advisory_posts() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
@@ -1069,7 +1177,7 @@ fn a_long_summary_stays_in_the_managed_comment_while_the_advisory_posts() {
         review.get("body").and_then(serde_json::Value::as_str),
         Some(format!(
             "**Verdict (advisory): REQUEST_CHANGES** — posted as a comment, because the reviewer \
-             and the author share one GitHub identity.\n\n{REVIEW_MARKER}\n\n{REVIEW_POINTER}"
+             and the author share one GitHub identity.\n\n{marker}\n\n{REVIEW_POINTER}"
         ))
         .as_deref()
     );
@@ -1091,6 +1199,7 @@ fn review_post_reports_a_failure_with_empty_stderr() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
