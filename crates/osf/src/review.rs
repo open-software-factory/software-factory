@@ -700,6 +700,7 @@ pub fn find_existing_review(
     text: &str,
     head_sha: &str,
     viewer_login: Option<&str>,
+    expected_body: &str,
 ) -> Result<Option<PostAttempt>, String> {
     let value: Value =
         serde_json::from_str(text).map_err(|e| format!("cannot read the reviews: {e}"))?;
@@ -718,7 +719,7 @@ pub fn find_existing_review(
                 continue;
             }
             let body = item.get("body").and_then(Value::as_str).unwrap_or_default();
-            if !body.contains(&marker) {
+            if !body.contains(&marker) || body != expected_body {
                 continue;
             }
             let author = item
@@ -952,7 +953,12 @@ mod tests {
             ]]"#
         );
         assert_eq!(
-            find_existing_review(&text, "abc123", Some("bot")),
+            find_existing_review(
+                &text,
+                "abc123",
+                Some("bot"),
+                &format!("pointer\n\n{marker}")
+            ),
             Ok(Some(PostAttempt::Success {
                 id: "3".to_string(),
                 state: "CHANGES_REQUESTED".to_string(),
@@ -960,15 +966,18 @@ mod tests {
             }))
         );
         assert_eq!(
-            find_existing_review("[[]]", "abc123", Some("bot")),
+            find_existing_review("[[]]", "abc123", Some("bot"), ""),
             Ok(None)
         );
-        assert_eq!(find_existing_review("[]", "abc123", Some("bot")), Ok(None));
+        assert_eq!(
+            find_existing_review("[]", "abc123", Some("bot"), ""),
+            Ok(None)
+        );
         let spoofed = format!(
             r#"[[{{"id":4,"state":"APPROVED","html_url":"https://example.invalid/4","commit_id":"abc123","body":"{marker}","user":{{"login":"attacker"}}}}]]"#
         );
         assert_eq!(
-            find_existing_review(&spoofed, "abc123", Some("bot")),
+            find_existing_review(&spoofed, "abc123", Some("bot"), &format!("{marker}")),
             Ok(None)
         );
     }

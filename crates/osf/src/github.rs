@@ -578,6 +578,7 @@ fn existing_review(
     pr: u64,
     head_sha: &str,
     viewer_login: &dyn Fn() -> Option<String>,
+    expected_body: &str,
 ) -> Result<Option<review::PostAttempt>, String> {
     let argv = reviews_argv(repo, &pr.to_string());
     let out = client.run(&argv, None).map_err(|e| e.to_string())?;
@@ -591,7 +592,7 @@ fn existing_review(
         return Ok(None);
     }
     let viewer = viewer_login();
-    review::find_existing_review(&out.stdout, head_sha, viewer.as_deref())
+    review::find_existing_review(&out.stdout, head_sha, viewer.as_deref(), expected_body)
 }
 
 /// Posts one review payload, first checking for the review an earlier
@@ -606,7 +607,11 @@ fn post_review_with_recovery(
     viewer_login: &dyn Fn() -> Option<String>,
     payload: &Value,
 ) -> review::PostAttempt {
-    match existing_review(client, repo, pr, head_sha, viewer_login) {
+    let expected_body = payload
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match existing_review(client, repo, pr, head_sha, viewer_login, expected_body) {
         Ok(Some(found)) => return found,
         Ok(None) => {}
         Err(e) => {
@@ -617,7 +622,11 @@ fn post_review_with_recovery(
     }
     match post_review_attempt(client, repo, pr, payload) {
         review::PostAttempt::ServerError(error) => {
-            match existing_review(client, repo, pr, head_sha, viewer_login) {
+            let expected_body = payload
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match existing_review(client, repo, pr, head_sha, viewer_login, expected_body) {
                 Ok(Some(found)) => found,
                 Ok(None) => review::PostAttempt::ServerError(error),
                 Err(e) => review::PostAttempt::Error(format!(
@@ -1932,7 +1941,7 @@ mod tests {
     /// A review list holding one committed review for `head` with `marker`.
     fn committed_review_list(head: &str, marker: &str) -> String {
         format!(
-            r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"{head}","body":"{marker}","user":{{"login":"bot"}}}}]]"#
+            r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"{head}","body":"{marker}\n\nSummary.\n","user":{{"login":"bot"}}}}]]"#
         )
     }
 
