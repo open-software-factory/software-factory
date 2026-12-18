@@ -1,8 +1,9 @@
-//! osf pr doctor plan: the read-only half of PR Doctor. It reads one
-//! pull request's state, checks, unresolved review threads and mergeability
-//! through the existing code-host seam, then prints the blockers and the next
-//! action. It performs no write and starts no coding agent. The write path,
-//! osf pr doctor run, is the next slice.
+//! PR Doctor: plan, run and status. The plan reads one pull request's state,
+//! checks, unresolved review threads and mergeability through the existing
+//! code-host seam, then prints the blockers and the next action. It performs
+//! no write and starts no coding agent. `run` performs one repair round with
+//! the configured builder and `status` reads the journal; both live in their
+//! own sibling modules below.
 //!
 //! The plan is a pure function of what the read returned, so the same
 //! observations always give the same text and the same JSON. A read that
@@ -15,6 +16,11 @@ use crate::work_item;
 use serde::Serialize;
 use serde_json::Value;
 use std::fmt::{self, Write as _};
+
+#[path = "pr_doctor_builder.rs"]
+pub mod builder;
+#[path = "pr_doctor_run.rs"]
+pub mod run;
 
 /// The JSON shape this command prints, so a caller can pin it.
 pub const SCHEMA: &str = "osf.pr-doctor.plan.v1";
@@ -81,6 +87,13 @@ pub struct PullRequestState {
     pub mergeable: String,
     pub base: String,
     pub head: String,
+    /// True when the head branch is in another repository, so a repair
+    /// cannot push to the pull request's branch with the base repository's
+    /// token.
+    pub is_fork: bool,
+    /// The head commit the code host reports, when it reports one. `run`
+    /// checks that its worktree is at this commit before starting a builder.
+    pub head_sha: Option<String>,
     /// The description, read only to find the linked issue. It is never
     /// printed and never treated as an instruction.
     pub body: String,
@@ -284,6 +297,15 @@ pub fn parse_pull_request(repo: &str, text: &str) -> Result<PullRequestState, Do
     let base = string_field(obj, "baseRefName")?;
     let head = string_field(obj, "headRefName")?;
     let url = string_field(obj, "url")?;
+    let is_fork = obj
+        .get("isCrossRepository")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let head_sha = obj
+        .get("headRefOid")
+        .and_then(Value::as_str)
+        .filter(|sha| !sha.trim().is_empty())
+        .map(str::to_string);
     let body = obj
         .get("body")
         .and_then(Value::as_str)
@@ -298,6 +320,8 @@ pub fn parse_pull_request(repo: &str, text: &str) -> Result<PullRequestState, Do
         mergeable,
         base,
         head,
+        is_fork,
+        head_sha,
         body,
     })
 }
@@ -669,14 +693,19 @@ fn linked_text(item: &LinkedItem) -> String {
     }
 }
 
-fn stop_text(stop: &Stop) -> String {
+/// The text of a stop reason, used by the plan and its text output.
+#[must_use]
+pub fn stop_text(stop: &Stop) -> String {
     match stop {
         Stop::Draft { reason } | Stop::MergeQueue { reason } => reason.clone(),
         Stop::Closed { state } => format!("the pull request is {state}"),
     }
 }
 
-fn blocker_text(blocker: &Blocker) -> String {
+/// One blocker as a short line, used by plan text, the builder prompt and
+/// the journal.
+#[must_use]
+pub fn blocker_text(blocker: &Blocker) -> String {
     match blocker {
         Blocker::MergeConflict { base } => format!("merge conflict against {base}"),
         Blocker::MergeabilityUnknown { mergeable } => {
@@ -719,6 +748,12 @@ fn blocker_text(blocker: &Blocker) -> String {
             format!("more than {limit} review threads, so the list is cut")
         }
     }
+}
+
+/// The plan's blockers as text lines, in plan order.
+#[must_use]
+pub fn blocker_lines(plan: &Plan) -> Vec<String> {
+    plan.blockers.iter().map(blocker_text).collect()
 }
 
 #[cfg(test)]

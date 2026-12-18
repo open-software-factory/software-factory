@@ -539,6 +539,37 @@ pub fn run_one(
     run_one_noted(reviewer, prompt, lens, workdir, timeout).0
 }
 
+/// Runs a coding agent with write access for PR Doctor's builder: the same
+/// command, provider credential and fresh home as a reviewer, with no
+/// read-only switches and no code-host token in its environment. Returns its
+/// standard output on a successful exit, or a reason it could not finish.
+///
+/// PR Doctor uses this only after selecting the builder from the one agent
+/// list in `agents.rs`; the caller owns the worktree and the commit checks.
+///
+/// # Errors
+/// Returns a reason when the agent cannot start, exits non-zero, or runs
+/// past `timeout`.
+pub fn run_write_agent(
+    reviewer: &Reviewer,
+    prompt: &str,
+    workdir: &Path,
+    timeout: Duration,
+) -> Result<String, String> {
+    let real_home = real_home();
+    let mut notes = Vec::new();
+    run_child(
+        reviewer,
+        prompt,
+        "",
+        workdir,
+        timeout,
+        real_home.as_deref(),
+        &mut notes,
+    )
+    .map_err(|failure| failure.to_string())
+}
+
 /// [`run_one`], the run's notes (one for each of the reviewer's declared
 /// `login_paths` that was missing, so it ran without it), and, when the last
 /// run of the harness failed, the [`crate::failure::Cause`] its output gives.

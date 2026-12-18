@@ -67,8 +67,9 @@
 //! with these fields removed from the inner object: for verification
 //! `duration_ms` and `cache`; for run-started `retry_of` and `transcript`;
 //! for run-complete `head_hash` and `transcript_hash`; for review-answer
-//! `transcript`. The chain hash covers a review answer's `transcript`; only
-//! the replay line drops it. A field that is `None` is left out, as in the
+//! `transcript`; for doctor-round `session_id`. The chain hash covers a
+//! review answer's `transcript` and a doctor round's `session_id`; only the
+//! replay line drops them. A field that is `None` is left out, as in the
 //! chain.
 //!
 //! `timestamp_ms`, `cost`, `run`, `schema_version`, `prev_hash`, `hash` and
@@ -235,6 +236,7 @@ fn excluded_payload_keys(payload: &Payload) -> &'static [&'static str] {
         Payload::RunStarted(_) => &["retry_of", "transcript"],
         Payload::RunComplete(_) => &["head_hash", "transcript_hash"],
         Payload::ReviewAnswer(_) => &["transcript"],
+        Payload::DoctorRound(_) => &["session_id"],
         Payload::ReviewDecision(_)
         | Payload::Review(_)
         | Payload::Finding(_)

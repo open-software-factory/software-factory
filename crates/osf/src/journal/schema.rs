@@ -353,4 +353,56 @@ mod tests {
         }
         assert_eq!(validate(&event), Ok(()));
     }
+
+    #[test]
+    fn a_valid_doctor_round_passes() {
+        let mut event = valid_event();
+        set(&mut event, "event_type", serde_json::json!("doctor-round"));
+        set(
+            &mut event,
+            "payload",
+            serde_json::json!({
+                "round": 1,
+                "blockers": ["check ci failed (FAILURE)"],
+                "action": "pushed 1 commit(s) to feat/example",
+                "stop_reason": "pushed; waiting for the checks and review",
+                "head_commit": "abc123",
+                "builder": "example-agent",
+                "model": "example-model",
+                "session_id": "session-1"
+            }),
+        );
+        assert_eq!(validate(&event), Ok(()));
+    }
+
+    #[test]
+    fn a_doctor_round_without_its_action_or_with_an_extra_field_is_refused() {
+        let mut event = valid_event();
+        set(&mut event, "event_type", serde_json::json!("doctor-round"));
+        set(
+            &mut event,
+            "payload",
+            serde_json::json!({
+                "round": 1,
+                "blockers": [],
+                "action": "stopped",
+                "extra": true
+            }),
+        );
+        let reasons = validate(&event).expect_err("an extra field is refused");
+        assert!(reasons.iter().any(|r| r.contains("extra")), "{reasons:?}");
+        let mut missing = valid_event();
+        set(
+            &mut missing,
+            "event_type",
+            serde_json::json!("doctor-round"),
+        );
+        set(
+            &mut missing,
+            "payload",
+            serde_json::json!({"round": 1, "blockers": []}),
+        );
+        let reasons = validate(&missing).expect_err("an action is required");
+        assert!(reasons.iter().any(|r| r.contains("action")), "{reasons:?}");
+    }
 }

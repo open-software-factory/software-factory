@@ -327,6 +327,88 @@ pub fn commit_message(dir: &Path, hash: &str) -> Result<String, GitError> {
     run_text(dir, &["log", "-1", "--format=%B", hash])
 }
 
+/// One commit's author email.
+///
+/// # Errors
+/// Returns an error if git cannot run in `dir`, or `hash` does not resolve.
+pub fn commit_author_email(dir: &Path, hash: &str) -> Result<String, GitError> {
+    run_text(dir, &["log", "-1", "--format=%ae", hash]).map(|t| t.trim().to_string())
+}
+
+/// `HEAD`'s full commit message.
+///
+/// # Errors
+/// Returns an error if git cannot run in `dir`.
+pub fn head_message(dir: &Path) -> Result<String, GitError> {
+    run_text(dir, &["log", "-1", "--format=%B", "HEAD"])
+}
+
+/// Replaces `HEAD`'s message, keeping its author and tree, for adding the
+/// doctor pass trailer before the one push.
+///
+/// # Errors
+/// Returns an error if the temporary message file cannot be written, or git
+/// cannot amend the commit.
+pub fn amend_head_message(dir: &Path, message: &str) -> Result<(), GitError> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let path = std::env::temp_dir() // osf: temp-dir allowed, removed before this returns
+        .join(format!("osf-commit-msg-{}-{nanos}.txt", std::process::id()));
+    std::fs::write(&path, message)
+        .map_err(|e| GitError(format!("cannot write {}: {e}", path.display())))?;
+    let path_text = path.to_string_lossy().into_owned();
+    let result = run(dir, &["commit", "--amend", "--quiet", "-F", &path_text]);
+    let removed = std::fs::remove_file(&path);
+    result.map(|_| ())?;
+    removed.map_err(|e| GitError(format!("cannot remove {}: {e}", path.display())))
+}
+
+/// The base64 alphabet used by the HTTP authorization header.
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// A standard base64 encoding of `input` for one HTTP basic authorization
+/// header. Written out so the push path needs no extra crate.
+fn base64_encode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = *chunk.first().unwrap_or(&0);
+        let b1 = chunk.get(1).copied();
+        let b2 = chunk.get(2).copied();
+        let char_at = |index: u8| char::from(*BASE64.get(usize::from(index)).unwrap_or(&b'A'));
+        out.push(char_at(b0 >> 2));
+        out.push(char_at(((b0 & 0x03) << 4) | (b1.unwrap_or(0) >> 4)));
+        match b1 {
+            Some(b1) => out.push(char_at(((b1 & 0x0f) << 2) | (b2.unwrap_or(0) >> 6))),
+            None => out.push('='),
+        }
+        match b2 {
+            Some(b2) => out.push(char_at(b2 & 0x3f)),
+            None => out.push('='),
+        }
+    }
+    out
+}
+
+/// Pushes `refspec` to `remote` in `dir` with `token` passed only as an
+/// `http.extraheader` on this one command, never in the URL, a git config
+/// file, or a file on disk. There is no force option: a non-fast-forward push
+/// is refused by git.
+///
+/// # Errors
+/// Returns an error if git cannot run in `dir` or the push fails.
+pub fn push_with_token(
+    dir: &Path,
+    remote: &str,
+    refspec: &str,
+    token: &str,
+) -> Result<(), GitError> {
+    let credential = base64_encode(&format!("x-access-token:{token}"));
+    let header = format!("http.extraheader=AUTHORIZATION: basic {credential}");
+    run(dir, &["-c", &header, "push", "--quiet", remote, refspec]).map(|_| ())
+}
+
 /// Paths staged for commit: added, copied, modified or renamed. A deleted
 /// path is never scanned, since there is no content left to check.
 ///
