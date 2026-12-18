@@ -615,9 +615,7 @@ fn post_review_with_recovery(
         Ok(Some(found)) => return found,
         Ok(None) => {}
         Err(e) => {
-            return review::PostAttempt::Error(format!(
-                "could not check for an existing review before posting: {e}"
-            ))
+            eprintln!("could not check for an existing review before posting: {e}; posting anyway");
         }
     }
     match post_review_attempt(client, repo, pr, payload) {
@@ -2065,6 +2063,36 @@ mod tests {
             payload.contains(&review::review_marker("abc123")),
             "payload: {payload}"
         );
+    }
+
+    #[test]
+    fn post_review_posts_when_the_preflight_read_fails() {
+        let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_fail("exit status: 1", "gh: Server Error", " (HTTP 502)")),
+            Ok(gh_ok(
+                r#"{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42"}"#,
+            )),
+        ]));
+        let posted = github.post_review(&new_review()).expect("still posts");
+        assert_eq!(posted.id, "42");
+        let calls = lock(&github.client.run_calls);
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
+        assert_eq!(call_at(&calls, 1).0, review_argv());
+    }
+
+    #[test]
+    fn post_review_posts_when_the_preflight_read_is_malformed() {
+        let github = GitHub::new(fake_with_runs(vec![
+            Ok(gh_ok("not json")),
+            Ok(gh_ok(
+                r#"{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42"}"#,
+            )),
+        ]));
+        let posted = github.post_review(&new_review()).expect("still posts");
+        assert_eq!(posted.id, "42");
+        let calls = lock(&github.client.run_calls);
+        assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
+        assert_eq!(call_at(&calls, 1).0, review_argv());
     }
 
     #[test]
