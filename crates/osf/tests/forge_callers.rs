@@ -609,7 +609,7 @@ fn review_post_treats_a_5xx_that_committed_the_review_as_posted() {
     fake.set_review_page(
         2,
         &format!(
-            r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"cafe1234","body":"{REVIEW_MARKER}"}}]]"#
+            r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"cafe1234","body":"{REVIEW_MARKER}","user":{{"login":"osf[bot]"}}}}]]"#
         ),
     );
     let home = isolated_home("forge-review-5xx-committed");
@@ -647,7 +647,7 @@ fn review_post_treats_a_5xx_that_committed_the_review_as_posted() {
 fn review_post_reuses_an_existing_review_for_the_same_head_without_posting() {
     let fake = FakeGh::new("review-post-existing", "");
     fake.set_reviews(&format!(
-        r#"[[{{"id":99,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/99","commit_id":"cafe1234","body":"{REVIEW_MARKER}"}}]]"#
+        r#"[[{{"id":99,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/99","commit_id":"cafe1234","body":"{REVIEW_MARKER}","user":{{"login":"osf[bot]"}}}}]]"#
     ));
     let home = isolated_home("forge-review-existing");
     let output = review_post(&fake, &home, &[]);

@@ -656,6 +656,35 @@ pub fn classify_post_result(success: bool, output_text: &str) -> PostAttempt {
     }
 }
 
+/// Whether any review in the list response carries the head marker, regardless
+/// of author. The caller checks the author only when this is true.
+///
+/// # Errors
+/// Returns a message when the response is not JSON or is not a review list.
+pub fn has_review_marker(text: &str, head_sha: &str) -> Result<bool, String> {
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| format!("cannot read the reviews: {e}"))?;
+    let pages: Vec<&Value> = match &value {
+        Value::Array(pages) if pages.iter().all(Value::is_array) => pages.iter().collect(),
+        page @ Value::Array(_) => vec![page],
+        _ => return Err("the reviews response is not an array".to_string()),
+    };
+    let marker = review_marker(head_sha);
+    for page in pages {
+        let Some(items) = page.as_array() else {
+            return Err("the reviews response is not an array".to_string());
+        };
+        for item in items {
+            if item.get("commit_id").and_then(Value::as_str) == Some(head_sha)
+                && item.get("body").and_then(Value::as_str).unwrap_or_default().contains(&marker)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Finds a review already on the pull request for `head_sha` whose body
 /// carries this command's head marker. `text` is the review list response,
 /// either one page or the pages `gh api --paginate --slurp` returns.
@@ -663,7 +692,11 @@ pub fn classify_post_result(success: bool, output_text: &str) -> PostAttempt {
 /// # Errors
 /// Returns a message when the response is not JSON or is not a review list,
 /// or when a matching review has no id, state, or URL.
-pub fn find_existing_review(text: &str, head_sha: &str) -> Result<Option<PostAttempt>, String> {
+pub fn find_existing_review(
+    text: &str,
+    head_sha: &str,
+    viewer_login: Option<&str>,
+) -> Result<Option<PostAttempt>, String> {
     let value: Value =
         serde_json::from_str(text).map_err(|e| format!("cannot read the reviews: {e}"))?;
     let pages: Vec<&Value> = match &value {
@@ -682,6 +715,13 @@ pub fn find_existing_review(text: &str, head_sha: &str) -> Result<Option<PostAtt
             }
             let body = item.get("body").and_then(Value::as_str).unwrap_or_default();
             if !body.contains(&marker) {
+                continue;
+            }
+            let author = item
+                .get("user")
+                .and_then(|user| user.get("login"))
+                .and_then(Value::as_str);
+            if viewer_login.is_none() || author != viewer_login {
                 continue;
             }
             let (id, state, url) = parse_review_value(item)?;
@@ -901,21 +941,26 @@ mod tests {
         let marker = review_marker("abc123");
         let text = format!(
             r#"[[
-              {{"id":1,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/1","commit_id":"other","body":"{marker}"}},
-              {{"id":2,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/2","commit_id":"abc123","body":"no marker"}},
-              {{"id":3,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/3","commit_id":"abc123","body":"pointer\n\n{marker}"}}
+              {{"id":1,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/1","commit_id":"other","body":"{marker}","user":{{"login":"other"}}}},
+              {{"id":2,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/2","commit_id":"abc123","body":"no marker","user":{{"login":"bot"}}}},
+              {{"id":4,"state":"APPROVED","html_url":"https://example.invalid/4","commit_id":"abc123","body":"{marker}","user":{{"login":"attacker"}}}},
+              {{"id":3,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/3","commit_id":"abc123","body":"pointer\n\n{marker}","user":{{"login":"bot"}}}}
             ]]"#
         );
         assert_eq!(
-            find_existing_review(&text, "abc123"),
+            find_existing_review(&text, "abc123", Some("bot")),
             Ok(Some(PostAttempt::Success {
                 id: "3".to_string(),
                 state: "CHANGES_REQUESTED".to_string(),
                 url: "https://example.invalid/3".to_string(),
             }))
         );
-        assert_eq!(find_existing_review("[[]]", "abc123"), Ok(None));
-        assert_eq!(find_existing_review("[]", "abc123"), Ok(None));
+        assert_eq!(find_existing_review("[[]]", "abc123", Some("bot")), Ok(None));
+        assert_eq!(find_existing_review("[]", "abc123", Some("bot")), Ok(None));
+        let spoofed = format!(
+            r#"[[{{"id":4,"state":"APPROVED","html_url":"https://example.invalid/4","commit_id":"abc123","body":"{marker}","user":{{"login":"attacker"}}}}]]"#
+        );
+        assert_eq!(find_existing_review(&spoofed, "abc123", Some("bot")), Ok(None));
     }
 
     #[test]

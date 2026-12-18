@@ -108,8 +108,16 @@ impl<C: GhClient + Send + Sync> Forge for GitHub<C> {
             overflow: Vec::new(),
         };
         let repo = request.pull_request.repo.as_str();
+        let viewer_login = || self.viewer_login();
         let poster = |payload: &Value| {
-            post_review_with_recovery(&self.client, repo, number, &request.head_sha, payload)
+            post_review_with_recovery(
+                &self.client,
+                repo,
+                number,
+                &request.head_sha,
+                &viewer_login,
+                payload,
+            )
         };
         let mut warn = |text: &str| eprintln!("{text}");
         match post_with_fallback(&poster, &plan, &request.head_sha, &mut warn) {
@@ -569,6 +577,7 @@ fn existing_review(
     repo: &str,
     pr: u64,
     head_sha: &str,
+    viewer_login: &dyn Fn() -> Option<String>,
 ) -> Result<Option<review::PostAttempt>, String> {
     let argv = reviews_argv(repo, &pr.to_string());
     let out = client.run(&argv, None).map_err(|e| e.to_string())?;
@@ -578,7 +587,11 @@ fn existing_review(
             gh_failure_text(&out.status, &out.stdout, &out.stderr)
         ));
     }
-    review::find_existing_review(&out.stdout, head_sha)
+    if !review::has_review_marker(&out.stdout, head_sha)? {
+        return Ok(None);
+    }
+    let viewer = viewer_login();
+    review::find_existing_review(&out.stdout, head_sha, viewer.as_deref())
 }
 
 /// Posts one review payload, first checking for the review an earlier
@@ -590,9 +603,10 @@ fn post_review_with_recovery(
     repo: &str,
     pr: u64,
     head_sha: &str,
+    viewer_login: &dyn Fn() -> Option<String>,
     payload: &Value,
 ) -> review::PostAttempt {
-    match existing_review(client, repo, pr, head_sha) {
+    match existing_review(client, repo, pr, head_sha, viewer_login) {
         Ok(Some(found)) => return found,
         Ok(None) => {}
         Err(e) => {
@@ -603,7 +617,7 @@ fn post_review_with_recovery(
     }
     match post_review_attempt(client, repo, pr, payload) {
         review::PostAttempt::ServerError(error) => {
-            match existing_review(client, repo, pr, head_sha) {
+            match existing_review(client, repo, pr, head_sha, viewer_login) {
                 Ok(Some(found)) => found,
                 Ok(None) => review::PostAttempt::ServerError(error),
                 Err(e) => review::PostAttempt::Error(format!(
@@ -1918,7 +1932,7 @@ mod tests {
     /// A review list holding one committed review for `head` with `marker`.
     fn committed_review_list(head: &str, marker: &str) -> String {
         format!(
-            r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"{head}","body":"{marker}"}}]]"#
+            r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"{head}","body":"{marker}","user":{{"login":"bot"}}}}]]"#
         )
     }
 
@@ -2105,7 +2119,7 @@ mod tests {
     fn post_review_reuses_a_review_already_committed_for_the_head() {
         let marker = review::review_marker("abc123");
         let list = committed_review_list("abc123", &marker);
-        let github = GitHub::new(fake_with_runs(vec![Ok(gh_ok(&list))]));
+        let github = GitHub::new(fake_with_runs(vec![Ok(gh_ok(&list)), Ok(gh_ok("bot"))]));
         let posted = github
             .post_review(&new_review())
             .expect("reports as posted");
@@ -2114,7 +2128,7 @@ mod tests {
         let calls = lock(&github.client.run_calls);
         assert_eq!(
             calls.len(),
-            1,
+            2,
             "no POST after finding the review: {calls:?}"
         );
         assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
@@ -2128,6 +2142,7 @@ mod tests {
             Ok(gh_ok("[[]]")),
             Ok(gh_fail("exit status: 1", "gh: Server Error", " (HTTP 502)")),
             Ok(gh_ok(&list)),
+            Ok(gh_ok("bot")),
         ]));
         let posted = github
             .post_review(&new_review())
@@ -2135,7 +2150,7 @@ mod tests {
         assert_eq!(posted.id, "42");
         assert_eq!(posted.state, "CHANGES_REQUESTED");
         let calls = lock(&github.client.run_calls);
-        assert_eq!(calls.len(), 3, "one POST and two lookups: {calls:?}");
+        assert_eq!(calls.len(), 4, "one POST and two lookups: {calls:?}");
         assert_eq!(call_at(&calls, 0).0, reviews_argv_for_test());
         assert_eq!(call_at(&calls, 1).0, review_argv());
         assert_eq!(call_at(&calls, 2).0, reviews_argv_for_test());

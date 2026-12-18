@@ -388,7 +388,7 @@ heading instead of inline. The review body stays within its byte limit by
 listing what fits and counting the rest in the run's saved artifact. The
 verdict still comes from every posted finding, inline or in the body.
 
-Each posted review body carries a head marker. Before posting, and again
+Each posted review body carries a head marker. The marker match requires the review author to be the verifier, so a copied marker is ignored. Before posting, and again
 after an HTTP 5xx, `osf` looks for a review on the same head commit whose
 body carries that marker. When it finds one, it reports that review as
 posted and does not create another, so a 5xx that committed the review does
