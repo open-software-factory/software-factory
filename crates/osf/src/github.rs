@@ -1098,8 +1098,8 @@ mod tests {
     fn status_block() -> String {
         format!(
             "{}\nhello\n{}\n",
-            crate::marker::start("status", "abc123"),
-            crate::marker::end("status")
+            crate::marker::start(crate::marker::CommentStyle::Html, "status", "abc123"),
+            crate::marker::end(crate::marker::CommentStyle::Html, "status")
         )
     }
 

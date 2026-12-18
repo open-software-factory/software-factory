@@ -1,0 +1,36 @@
+# Managed by `osf adopt`. Text outside the osf:review-caller markers
+# belongs to this repository and is never overwritten.
+# osf:review-caller:start version={{VERSION}} ref={{FACTORY_REF}}
+name: osf review
+
+# GitHub reads this workflow from the default branch, so a pull request cannot
+# change it. The reusable workflow runs its own pinned commit, never the
+# pull request's tree.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    permissions:
+      contents: read
+      packages: read
+      issues: read
+      pull-requests: read
+    uses: open-software-factory/software-factory/.github/workflows/review-check.yml@{{FACTORY_REF}}
+    # Map each OSF_REVIEW_* name the reusable workflow declares. This works
+    # inside one organization and across organizations alike.
+    secrets:
+      OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY: ${{ secrets.OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY }}
+      OSF_REVIEW_OPENAI_API_KEY: ${{ secrets.OSF_REVIEW_OPENAI_API_KEY }}
+      OSF_REVIEW_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.OSF_REVIEW_CLAUDE_CODE_OAUTH_TOKEN }}
+      OSF_REVIEW_OPENCODE_API_KEY: ${{ secrets.OSF_REVIEW_OPENCODE_API_KEY }}
+    with:
+      osf-ref: "{{FACTORY_REF}}"
+      runs-on: ${{ vars.OSF_REVIEW_RUNS_ON || '"ubuntu-latest"' }}
+      verifier-app-id: ${{ vars.OSF_REVIEW_VERIFIER_APP_ID }}
+      allow-forks: ${{ vars.OSF_REVIEW_FORKS == 'true' }}
+# osf:review-caller:end

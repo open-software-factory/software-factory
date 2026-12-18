@@ -3,6 +3,7 @@
 //! Split out so an integration test can call the same code the binary
 //! runs, instead of shelling out to it.
 
+pub mod adopt;
 pub mod agents;
 pub mod answer;
 pub mod assets;
