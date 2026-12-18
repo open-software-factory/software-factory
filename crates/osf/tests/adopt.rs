@@ -67,6 +67,7 @@ fn first_adopt_writes_every_component_and_the_manifest() {
     assert!(script.contains(REF));
     assert!(script.contains("osf hooks install --check"));
     assert!(script.contains("osf hooks install failed"));
+    assert!(script.contains("osf hooks install --check failed"));
     let workflow = read(&repo, ".github/workflows/osf-review.yml");
     assert!(workflow.contains(&format!("review-check.yml@{REF}")));
     assert!(workflow.contains("OSF_REVIEW_VERIFIER_APP_ID"));
