@@ -1588,7 +1588,7 @@ mod tests {
         assert_eq!(status.round, None);
         assert!(status.last_action.is_none());
         assert!(status.stop_reason.is_none());
-        assert!(status.blockers.is_empty());
+        assert_eq!(status.blockers.len(), 0);
         assert!(render_status_text(&status).contains("no round has started"));
         assert!(dir.join("runs").read_dir().is_err());
     }
@@ -1603,7 +1603,7 @@ mod tests {
         assert_eq!(report.outcome, DoctorRunOutcome::Failed);
         assert_eq!(report.stop_reason, "no builder token was supplied");
         assert!(builder.requests.borrow().is_empty());
-        assert!(worktree.state.lock().expect("lock").pushes.is_empty());
+        assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 0);
     }
 
     #[test]
@@ -1683,7 +1683,7 @@ mod tests {
             "{}",
             report.stop_reason
         );
-        assert!(worktree.state.lock().expect("lock").pushes.is_empty());
+        assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 0);
     }
 
     #[test]
@@ -1748,7 +1748,7 @@ mod tests {
             "{}",
             report.stop_reason
         );
-        assert!(worktree.state.lock().expect("lock").pushes.is_empty());
+        assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 0);
     }
 
     #[test]
