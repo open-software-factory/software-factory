@@ -10,7 +10,7 @@ const CODEX_VERSION: &str = "0.161.0";
 
 /// Environment a reviewer container needs beyond its own provider credential.
 /// None: a reviewer container passes its provider's key and nothing else.
-const HOUSEKEEPING_ENV: &[&str] = &[];
+const HOUSEKEEPING_ENV: &[&str] = &["HOME"];
 
 fn read_workflow(name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -878,10 +878,34 @@ fn every_job_that_mounts_out_writable_chmods_it_for_the_image_user() {
             body.contains("chmod -R a+rwX out"),
             "job {id} mounts out writable but does not chmod it: {body}"
         );
+        assert!(
+            body.contains("--user \"$(id -u):$(id -g)\""),
+            "job {id} mounts out writable but does not run as the runner user: {body}"
+        );
+        assert!(
+            body.contains("-e HOME=/out/home"),
+            "job {id} mounts out writable but has no writable home: {body}"
+        );
     }
     assert!(
         writable >= 4,
         "found {writable} jobs that mount out writable"
+    );
+}
+
+/// The final review job prepares out before it downloads the reviewer answers.
+#[test]
+fn the_final_review_job_keeps_the_downloaded_reviewer_answers() {
+    let body = job_body(&workflow_text(), "review");
+    let prepare = body
+        .find("Make a writable folder for the review's own output")
+        .expect("the final job prepares out");
+    let download = body
+        .find("Fetch every reviewer's saved answers")
+        .expect("the final job downloads the answers");
+    assert!(
+        prepare < download,
+        "the final job must prepare out before downloading the answers: {body}"
     );
 }
 
