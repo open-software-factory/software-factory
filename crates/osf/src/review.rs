@@ -977,7 +977,7 @@ mod tests {
             r#"[[{{"id":4,"state":"APPROVED","html_url":"https://example.invalid/4","commit_id":"abc123","body":"{marker}","user":{{"login":"attacker"}}}}]]"#
         );
         assert_eq!(
-            find_existing_review(&spoofed, "abc123", Some("bot"), &format!("{marker}")),
+            find_existing_review(&spoofed, "abc123", Some("bot"), marker.as_str()),
             Ok(None)
         );
     }
