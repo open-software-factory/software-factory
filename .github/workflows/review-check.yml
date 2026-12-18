@@ -60,6 +60,11 @@ on:
         type: boolean
         required: false
         default: false
+      builder-family:
+        description: A builder family to assume when the commits do not carry a Code-Generator trailer. Empty keeps the trailer check.
+        type: string
+        required: false
+        default: ""
     secrets:
       OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY:
         description: The private key of the verifier app. Only the last job reads it.
@@ -232,6 +237,8 @@ jobs:
     # no longer selects it.
     if: false && (github.event.pull_request.head.repo.full_name == github.repository || inputs.allow-forks)
     runs-on: ${{ fromJSON(inputs.runs-on) }}
+    env:
+      OSF_BUILDER_FAMILY: ${{ inputs.builder-family }}
     # The environment holds this reviewer's key. Only main can deploy to
     # `review`, and a maintainer approves `fork-review`, so a branch cannot
     # widen what a review run can see.
@@ -340,6 +347,7 @@ jobs:
           --ci-run-id ${{ github.run_id }}
           --work-item /work-item/work-item.json
           --out /out/codex.json
+          ${OSF_BUILDER_FAMILY:+--builder-family $OSF_BUILDER_FAMILY}
 
       - name: Keep this reviewer's saved answers
         if: always()
@@ -355,6 +363,8 @@ jobs:
     needs: build
     if: github.event.pull_request.head.repo.full_name == github.repository || inputs.allow-forks
     runs-on: ${{ fromJSON(inputs.runs-on) }}
+    env:
+      OSF_BUILDER_FAMILY: ${{ inputs.builder-family }}
     permissions:
       contents: read
       packages: read
@@ -449,6 +459,7 @@ jobs:
           --ci-run-id ${{ github.run_id }}
           --work-item /work-item/work-item.json
           --out /out/claude.json
+          ${OSF_BUILDER_FAMILY:+--builder-family $OSF_BUILDER_FAMILY}
 
       - name: Keep this reviewer's saved answers
         if: always()
@@ -464,6 +475,8 @@ jobs:
     needs: build
     if: github.event.pull_request.head.repo.full_name == github.repository || inputs.allow-forks
     runs-on: ${{ fromJSON(inputs.runs-on) }}
+    env:
+      OSF_BUILDER_FAMILY: ${{ inputs.builder-family }}
     permissions:
       contents: read
       packages: read
@@ -562,6 +575,7 @@ jobs:
           --ci-run-id ${{ github.run_id }}
           --work-item /work-item/work-item.json
           --out /out/opencode.json
+          ${OSF_BUILDER_FAMILY:+--builder-family $OSF_BUILDER_FAMILY}
 
       - name: Keep this reviewer's saved answers
         if: always()
@@ -582,6 +596,8 @@ jobs:
     needs: [build, review-codex, review-claude, review-opencode]
     if: ${{ always() && needs.build.result == 'success' && (github.event.pull_request.head.repo.full_name == github.repository || inputs.allow-forks) }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
+    env:
+      OSF_BUILDER_FAMILY: ${{ inputs.builder-family }}
     permissions:
       contents: read
       packages: read
@@ -683,6 +699,7 @@ jobs:
             --ci-run-id ${{ github.run_id }} \
             --sarif-out /out/review.sarif \
             --post-to ${{ github.repository }}#${{ github.event.pull_request.number }} \
+            ${OSF_BUILDER_FAMILY:+--builder-family $OSF_BUILDER_FAMILY} \
             /out/runs
 
       - name: Keep the review findings
