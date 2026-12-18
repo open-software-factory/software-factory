@@ -676,7 +676,11 @@ pub fn has_review_marker(text: &str, head_sha: &str) -> Result<bool, String> {
         };
         for item in items {
             if item.get("commit_id").and_then(Value::as_str) == Some(head_sha)
-                && item.get("body").and_then(Value::as_str).unwrap_or_default().contains(&marker)
+                && item
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .contains(&marker)
             {
                 return Ok(true);
             }
@@ -955,12 +959,18 @@ mod tests {
                 url: "https://example.invalid/3".to_string(),
             }))
         );
-        assert_eq!(find_existing_review("[[]]", "abc123", Some("bot")), Ok(None));
+        assert_eq!(
+            find_existing_review("[[]]", "abc123", Some("bot")),
+            Ok(None)
+        );
         assert_eq!(find_existing_review("[]", "abc123", Some("bot")), Ok(None));
         let spoofed = format!(
             r#"[[{{"id":4,"state":"APPROVED","html_url":"https://example.invalid/4","commit_id":"abc123","body":"{marker}","user":{{"login":"attacker"}}}}]]"#
         );
-        assert_eq!(find_existing_review(&spoofed, "abc123", Some("bot")), Ok(None));
+        assert_eq!(
+            find_existing_review(&spoofed, "abc123", Some("bot")),
+            Ok(None)
+        );
     }
 
     #[test]
