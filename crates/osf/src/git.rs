@@ -359,9 +359,9 @@ pub fn amend_head_message(dir: &Path, message: &str) -> Result<(), GitError> {
         .map_err(|e| GitError(format!("cannot write {}: {e}", path.display())))?;
     let path_text = path.to_string_lossy().into_owned();
     let result = run(dir, &["commit", "--amend", "--quiet", "-F", &path_text]);
-    let removed = std::fs::remove_file(&path);
     result.map(|_| ())?;
-    removed.map_err(|e| GitError(format!("cannot remove {}: {e}", path.display())))
+    let _ = std::fs::remove_file(&path);
+    Ok(())
 }
 
 /// Pushes `refspec` to `remote` in `dir` with `token` passed only as an

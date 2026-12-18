@@ -116,7 +116,7 @@ fn the_run_job_uses_the_stable_inputs_and_the_head_worktree() {
     assert!(run.contains("needs: [build, trigger]"), "{run}");
     assert!(run.contains("matrix: ${{ fromJSON(needs.trigger.outputs.matrix) }}"));
     assert!(
-        run.contains("--max-rounds \"${{ inputs.max-passes || 3 }}\""),
+        run.contains("--max-rounds \"${{ inputs.max-passes }}\""),
         "{run}"
     );
     assert!(

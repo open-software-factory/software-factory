@@ -155,9 +155,10 @@ jobs:
   trigger:
     name: pr doctor trigger
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure') ||
+      (inputs.builder-app-id != '' || vars.OSF_BUILDER_APP_ID != '') &&
+      ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure') ||
       github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'schedule'
+      github.event_name == 'schedule')
     runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -187,7 +188,7 @@ jobs:
           WORKFLOW_RUN_ACTOR: ${{ github.event.workflow_run.actor.login }}
           WORKFLOW_RUN_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
           DISPATCH_PR: ${{ github.event.inputs.pr }}
-          MAX_PASSES: ${{ inputs.max-passes || 3 }}
+          MAX_PASSES: ${{ inputs.max-passes }}
         run: |
           set -euo pipefail
           repo="${{ github.repository }}"
@@ -200,11 +201,11 @@ jobs:
               local pr="$1"
               local info head_sha state draft fork mergeable message pass
               info=$(gh api "repos/$repo/pulls/$pr" --jq '{pr: .number, head_sha: .head.sha, head_ref: .head.ref, head_repo: .head.repo.full_name, base_sha: .base.sha, fork: (.head.repo.full_name != .base.repo.full_name), state: .state, draft: .draft, mergeable: .mergeable}')
+              mergeable=$(gh pr view "$pr" --repo "$repo" --json mergeable --jq .mergeable)
               head_sha=$(printf '%s' "$info" | jq -r '.head_sha')
               state=$(printf '%s' "$info" | jq -r '.state')
               draft=$(printf '%s' "$info" | jq -r '.draft')
               fork=$(printf '%s' "$info" | jq -r '.fork')
-              mergeable=$(printf '%s' "$info" | jq -r '.mergeable')
               if [ "$state" != "open" ] || [ "$draft" = "true" ] || [ "$fork" = "true" ]; then
                 echo "pr-doctor: skipping pull request $pr: state=$state draft=$draft fork=$fork" >&2
                 return
@@ -289,7 +290,7 @@ jobs:
   run:
     name: pr doctor run
     needs: [build, trigger]
-    if: needs.trigger.outputs.has_prs == 'true'
+    if: needs.trigger.outputs.has_prs == 'true' && (inputs.builder-app-id != '' || vars.OSF_BUILDER_APP_ID != '')
     runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -395,7 +396,7 @@ jobs:
           ./osf-bin/osf pr doctor run \
             --repo "${{ github.repository }}" \
             --pr "${{ matrix.pr }}" \
-            --max-rounds "${{ inputs.max-passes || 3 }}" \
+            --max-rounds "${{ inputs.max-passes }}" \
             --worktree "${{ github.workspace }}/pr" \
             --config-root "${{ github.workspace }}/base"
 
