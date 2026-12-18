@@ -3096,7 +3096,7 @@ fn post_plan(
         pull_request: pull_request.clone(),
         head_sha: head_sha.to_string(),
         verdict: to_forge_verdict(plan.verdict),
-        body: summary_pointer(&summary.url),
+        body: review::review_body(&summary_pointer(&summary.url), &plan.overflow, head_sha),
         comments: plan.comments.iter().map(to_forge_comment).collect(),
     };
     forge.post_review(&request)
@@ -3126,12 +3126,8 @@ fn print_dry_run(args: &ReviewPostArgs, plan: &review::Plan, head_sha: &str) -> 
     );
     println!("review summary comment: created when absent, updated in place when present");
     println!("{}", forge::review_summary_body(&plan.body));
-    let payload = review::payload(
-        head_sha,
-        &summary_pointer(""),
-        plan.verdict.as_event(),
-        &plan.comments,
-    );
+    let body = review::review_body(&summary_pointer(""), &plan.overflow, head_sha);
+    let payload = review::payload(head_sha, &body, plan.verdict.as_event(), &plan.comments);
     match serde_json::to_string_pretty(&payload) {
         Ok(text) => {
             println!("{text}");

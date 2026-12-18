@@ -381,6 +381,23 @@ no quorum or with no reviewer answering, posts a comment and never an
 approval. The posted event and the exit code of `osf review run` and
 `osf review reduce` come from the same verdict.
 
+One review carries at most 30 inline comments, the safe batch size GitHub
+accepts without committing the review and then returning an HTTP 5xx.
+Findings past that cap are listed in the same review body under a labelled
+heading instead of inline. The review body stays within its byte limit by
+listing what fits and counting the rest in the run's saved artifact. The
+verdict still comes from every posted finding, inline or in the body.
+
+Each posted review body carries a head marker. Before posting, and again
+after an HTTP 5xx, `osf` looks for a review on the same head commit whose
+body carries that marker. When it finds one, it reports that review as
+posted and does not create another, so a 5xx that committed the review does
+not fail the job or duplicate the review. A 5xx with no such review, and
+every non-5xx failure, keeps its existing failure behavior. This check
+covers the GitHub adapter's posting path and depends on the marker staying
+in the review body; a review posted by another tool or before this marker
+existed is not matched.
+
 ### How the review result is shown
 
 `osf review run` and `osf review reduce` print one block per lens, then

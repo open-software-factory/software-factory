@@ -82,11 +82,30 @@ if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
 fi
 
 if [ "$1" = "api" ] && [ "$2" = "--paginate" ] && [ "$3" = "--slurp" ]; then
-  if [ -f "$dir/issue-comments.json" ]; then
-    cat "$dir/issue-comments.json"
-  else
-    printf '%s\n' '[[]]'
-  fi
+  case "$*" in
+    *"/pulls/"*"/reviews"*)
+      n=0
+      if [ -f "$dir/reviews-count" ]; then
+        n=$(cat "$dir/reviews-count")
+      fi
+      n=$((n + 1))
+      printf '%s' "$n" > "$dir/reviews-count"
+      if [ -f "$dir/reviews-$n.json" ]; then
+        cat "$dir/reviews-$n.json"
+      elif [ -f "$dir/reviews.json" ]; then
+        cat "$dir/reviews.json"
+      else
+        printf '%s\n' '[[]]'
+      fi
+      ;;
+    *)
+      if [ -f "$dir/issue-comments.json" ]; then
+        cat "$dir/issue-comments.json"
+      else
+        printf '%s\n' '[[]]'
+      fi
+      ;;
+  esac
   exit 0
 fi
 
@@ -155,6 +174,7 @@ const SUMMARY_MARKDOWN: &str = "Summary line.\n";
 const MANAGED_SUMMARY_BODY: &str = "Summary line.\n\n**Findings outside the diff**\n- **hyg-01** (minor, maybe-fix) `AGENTS.md`: Add a note.";
 const REVIEW_POINTER: &str = "The review summary is kept in [the managed summary comment](https://example.invalid/c/100) and is updated in place.";
 const DRY_RUN_POINTER: &str = "The review summary is kept in the managed summary comment on this pull request and is updated in place.";
+const REVIEW_MARKER: &str = "<!-- osf-review head=cafe1234 -->";
 const COMMENT_BODY: &str = "**cor-01** · major · should-fix\n\nFix the loop.";
 
 const APPLY_BODY: &str = "Existing text.\n";
@@ -246,6 +266,15 @@ impl FakeGh {
     fn fail_summary_update(&self, stderr: &str) {
         fs::write(self.dir.join("summary-update-fail"), stderr)
             .expect("summary update failure fixture writes");
+    }
+
+    fn set_reviews(&self, json: &str) {
+        fs::write(self.dir.join("reviews.json"), json).expect("reviews fixture writes");
+    }
+
+    fn set_review_page(&self, page: u32, json: &str) {
+        fs::write(self.dir.join(format!("reviews-{page}.json")), json)
+            .expect("reviews page fixture writes");
     }
 
     fn run_osf(&self, workdir: &Path, home: &Path, args: &[&str]) -> Output {
@@ -375,12 +404,19 @@ fn review_post_posts_one_native_review() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
     let saved: serde_json::Value =
         serde_json::from_str(&fake.saved_stdin(1)).expect("saved stdin is JSON");
-    assert_eq!(saved, expected_payload(REVIEW_POINTER, "REQUEST_CHANGES"));
+    assert_eq!(
+        saved,
+        expected_payload(
+            &format!("{REVIEW_MARKER}\n\n{REVIEW_POINTER}"),
+            "REQUEST_CHANGES"
+        )
+    );
     let summary: serde_json::Value =
         serde_json::from_str(&fake.saved_summary_stdin(1)).expect("summary stdin is JSON");
     assert_eq!(
@@ -525,12 +561,14 @@ fn review_post_falls_back_to_an_advisory_comment_on_a_self_review_refusal() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
     let advisory_body = format!(
-        "**Verdict (advisory): REQUEST_CHANGES** — posted as a comment, because the reviewer and the author share one GitHub identity.\n\n{REVIEW_POINTER}"
+        "**Verdict (advisory): REQUEST_CHANGES** — posted as a comment, because the reviewer and the author share one GitHub identity.\n\n{REVIEW_MARKER}\n\n{REVIEW_POINTER}"
     );
     let saved: serde_json::Value =
         serde_json::from_str(&fake.saved_stdin(2)).expect("second stdin is JSON");
@@ -557,9 +595,136 @@ fn review_post_reports_a_post_failure_with_exit_1() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
+}
+
+#[test]
+fn review_post_treats_a_5xx_that_committed_the_review_as_posted() {
+    let fake = FakeGh::new("review-post-5xx-committed", "");
+    fake.fail_first_api("gh: Server Error (HTTP 502)\n");
+    fake.set_review_page(1, "[[]]");
+    fake.set_review_page(
+        2,
+        &format!(
+            r#"[[{{"id":42,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/42","commit_id":"cafe1234","body":"{REVIEW_MARKER}"}}]]"#
+        ),
+    );
+    let home = isolated_home("forge-review-5xx-committed");
+    let output = review_post(&fake, &home, &[]);
+    assert_ok(&output);
+    assert_eq!(
+        stdout_text(&output),
+        concat!(
+            "posted review 42: CHANGES_REQUESTED, https://example.invalid/r/42\n",
+            "osf review post: REQUEST_CHANGES with 1 inline comment(s) on open-software-factory/demo#7 at cafe1234\n",
+        )
+    );
+    let calls = fake.calls();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| *line
+                == "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -")
+            .count(),
+        1,
+        "one POST, no duplicate: {calls}"
+    );
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| *line
+                == "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews")
+            .count(),
+        2,
+        "looked up before posting and after the 5xx: {calls}"
+    );
+}
+
+#[test]
+fn review_post_reuses_an_existing_review_for_the_same_head_without_posting() {
+    let fake = FakeGh::new("review-post-existing", "");
+    fake.set_reviews(&format!(
+        r#"[[{{"id":99,"state":"CHANGES_REQUESTED","html_url":"https://example.invalid/r/99","commit_id":"cafe1234","body":"{REVIEW_MARKER}"}}]]"#
+    ));
+    let home = isolated_home("forge-review-existing");
+    let output = review_post(&fake, &home, &[]);
+    assert_ok(&output);
+    assert!(
+        stdout_text(&output).contains("posted review 99: CHANGES_REQUESTED"),
+        "{}",
+        stdout_text(&output)
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls.contains("api -X POST repos/open-software-factory/demo/pulls/7/reviews"),
+        "no second review posted: {calls}"
+    );
+}
+
+#[test]
+fn review_post_caps_inline_comments_and_lists_the_overflow_in_the_review_body() {
+    let fake = FakeGh::new("review-post-overflow", "");
+    let findings: Vec<serde_json::Value> = (1..=35)
+        .map(|n| {
+            serde_json::json!({
+                "id": format!("in-{n}"),
+                "path": "src/lib.rs",
+                "line": 10,
+                "severity": "major",
+                "action": "should-fix",
+                "body": format!("body of in-{n}"),
+            })
+        })
+        .collect();
+    let findings_path = fake.dir.join("overflow-findings.json");
+    let summary_path = fake.dir.join("overflow-summary.md");
+    fs::write(
+        &findings_path,
+        serde_json::to_string(&findings).expect("findings serialize"),
+    )
+    .expect("overflow findings write");
+    fs::write(&summary_path, SUMMARY_MARKDOWN).expect("overflow summary writes");
+    let home = isolated_home("forge-review-overflow");
+    let output = fake.run_osf(
+        &fake.dir,
+        &home,
+        &[
+            "review",
+            "post",
+            "open-software-factory/demo",
+            "7",
+            findings_path.to_str().expect("findings path"),
+            summary_path.to_str().expect("summary path"),
+        ],
+    );
+    assert_ok(&output);
+    assert!(
+        stdout_text(&output).contains("REQUEST_CHANGES with 30 inline comment(s)"),
+        "{}",
+        stdout_text(&output)
+    );
+    let review: serde_json::Value =
+        serde_json::from_str(&fake.saved_stdin(1)).expect("review stdin is JSON");
+    let comments = review
+        .get("comments")
+        .and_then(serde_json::Value::as_array)
+        .expect("a comments array");
+    assert_eq!(comments.len(), 30);
+    let body = review
+        .get("body")
+        .and_then(serde_json::Value::as_str)
+        .expect("a review body");
+    assert!(body.starts_with(REVIEW_MARKER), "{body}");
+    assert!(
+        body.contains("Findings moved out of inline comments"),
+        "{body}"
+    );
+    assert!(body.contains("in-31"), "{body}");
+    assert!(body.contains("in-35"), "{body}");
+    assert!(body.len() <= 2000, "{}", body.len());
 }
 
 #[test]
@@ -568,9 +733,11 @@ fn review_post_dry_run_posts_nothing() {
     let home = isolated_home("forge-review-dry-run");
     let output = review_post(&fake, &home, &["--dry-run"]);
     assert_ok(&output);
-    let pretty =
-        serde_json::to_string_pretty(&expected_payload(DRY_RUN_POINTER, "REQUEST_CHANGES"))
-            .expect("the payload serializes");
+    let pretty = serde_json::to_string_pretty(&expected_payload(
+        &format!("{REVIEW_MARKER}\n\n{DRY_RUN_POINTER}"),
+        "REQUEST_CHANGES",
+    ))
+    .expect("the payload serializes");
     let expected_stdout = format!(
         concat!(
             "osf review post: dry run — REQUEST_CHANGES with 1 inline comment(s) on ",
@@ -908,7 +1075,9 @@ fn a_long_summary_stays_in_the_managed_comment_while_the_advisory_posts() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
@@ -932,7 +1101,7 @@ fn a_long_summary_stays_in_the_managed_comment_while_the_advisory_posts() {
         review.get("body").and_then(serde_json::Value::as_str),
         Some(format!(
             "**Verdict (advisory): REQUEST_CHANGES** — posted as a comment, because the reviewer \
-             and the author share one GitHub identity.\n\n{REVIEW_POINTER}"
+             and the author share one GitHub identity.\n\n{REVIEW_MARKER}\n\n{REVIEW_POINTER}"
         ))
         .as_deref()
     );
@@ -954,6 +1123,7 @@ fn review_post_reports_a_failure_with_empty_stderr() {
             "api graphql -f query={viewer{login}} --jq .data.viewer.login\n",
             "api --paginate --slurp repos/open-software-factory/demo/issues/7/comments\n",
             "api --method POST repos/open-software-factory/demo/issues/7/comments --input -\n",
+            "api --paginate --slurp repos/open-software-factory/demo/pulls/7/reviews\n",
             "api -X POST repos/open-software-factory/demo/pulls/7/reviews --input -\n",
         )
     );
