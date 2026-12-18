@@ -73,7 +73,7 @@ fn table_char(index: u8) -> char {
 /// the one `git push` that needs to send an HTTP `Authorization` header
 /// does not pull in a dependency for it.
 #[must_use]
-fn base64_encode(input: &str) -> String {
+pub(crate) fn base64_encode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
