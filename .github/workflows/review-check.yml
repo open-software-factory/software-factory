@@ -112,7 +112,7 @@ jobs:
       # directly on the runner (no job-level container), so this actually
       # covers every step's own network calls, including from docker run.
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -240,7 +240,7 @@ jobs:
       packages: read
     steps:
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -360,7 +360,7 @@ jobs:
       packages: read
     steps:
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -470,7 +470,7 @@ jobs:
     steps:
       # opencode reads its model catalogue from models.opencode.ai at start.
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -587,7 +587,7 @@ jobs:
       packages: read
     steps:
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -709,7 +709,7 @@ jobs:
       # Blocks this job's own outbound network access; there is nothing
       # this job needs to reach, so every endpoint stays blocked.
       - name: Restrict this job's outbound network access
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
 
