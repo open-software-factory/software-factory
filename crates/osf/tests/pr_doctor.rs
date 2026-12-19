@@ -11,6 +11,12 @@ fn osf(args: &[&str]) -> Command {
     cmd
 }
 
+fn osf_with_state(args: &[&str], state: &Path) -> Command {
+    let mut cmd = osf(args);
+    cmd.env("OSF_STATE_DIR", state);
+    cmd
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("osf-pr-doctor-{name}-{}", std::process::id())); // osf: temp-dir allowed, a throwaway plan fixture
     std::fs::create_dir_all(&dir).expect("create the scratch folder");
@@ -246,4 +252,92 @@ fn a_missing_saved_read_exits_two() {
     ];
     let output = run(&args);
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn status_with_no_journal_says_no_round_has_started_and_writes_nothing() {
+    let dir = scratch("status-empty");
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state).expect("create state dir");
+    let args = [
+        "pr",
+        "doctor",
+        "status",
+        "--repo",
+        "open-software-factory/software-factory",
+        "--pr",
+        "398",
+        "--format",
+        "json",
+    ];
+    let output = osf_with_state(&args, &state).output().expect("runs osf");
+    assert_eq!(output.status.code(), Some(0));
+    let status: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("the status is JSON");
+    assert_eq!(field(&status, "schema"), "osf.pr-doctor.status.v1");
+    assert_eq!(field(&status, "started"), false);
+    assert_eq!(field(&status, "round"), &serde_json::Value::Null);
+    assert_eq!(field(&status, "blockers"), &serde_json::json!([]));
+    assert!(
+        !state.join("runs").exists(),
+        "status writes no journal file"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn status_reads_the_latest_doctor_round_and_stop_reason() {
+    use osf::journal::{Actor, DoctorRound, EventDraft, Journal, Payload};
+
+    let dir = scratch("status-round");
+    let state = dir.join("state");
+    let journal = Journal::open(&state, "run-1").expect("opens journal");
+    journal
+        .with_work_item("github:open-software-factory/software-factory#398".to_string())
+        .append_draft(EventDraft {
+            actor: Actor::system("osf pr doctor"),
+            timestamp_ms: 1,
+            cost: None,
+            payload: Payload::DoctorRound(DoctorRound {
+                round: 2,
+                blockers: vec!["check ci failed (FAILURE)".to_string()],
+                action: "pushed 1 commit(s) to feat/pr-doctor-run".to_string(),
+                stop_reason: Some("pushed; waiting for the checks and review".to_string()),
+                head_commit: Some("abc123".to_string()),
+                builder: Some("example-agent".to_string()),
+                model: None,
+                session_id: None,
+            }),
+        })
+        .expect("appends the round");
+    let args = [
+        "pr",
+        "doctor",
+        "status",
+        "--repo",
+        "open-software-factory/software-factory",
+        "--pr",
+        "398",
+        "--format",
+        "json",
+    ];
+    let output = osf_with_state(&args, &state).output().expect("runs osf");
+    assert_eq!(output.status.code(), Some(0));
+    let status: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("the status is JSON");
+    assert_eq!(field(&status, "started"), true);
+    assert_eq!(field(&status, "round"), 2);
+    assert_eq!(
+        field(&status, "last_action"),
+        "pushed 1 commit(s) to feat/pr-doctor-run"
+    );
+    assert_eq!(
+        field(&status, "stop_reason"),
+        "pushed; waiting for the checks and review"
+    );
+    assert_eq!(
+        field(&status, "blockers"),
+        &serde_json::json!(["check ci failed (FAILURE)"])
+    );
+    std::fs::remove_dir_all(&dir).ok();
 }

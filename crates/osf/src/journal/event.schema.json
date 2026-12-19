@@ -33,7 +33,8 @@
         "attention",
         "checkpoint-complete",
         "review-answer",
-        "review-decision"
+        "review-decision",
+        "doctor-round"
       ]
     },
     "payload": { "type": "object" },
@@ -110,6 +111,13 @@
         "required": ["event_type"]
       },
       "then": { "properties": { "payload": { "$ref": "#/$defs/review_decision" } } }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "doctor-round" } },
+        "required": ["event_type"]
+      },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/doctor_round" } } }
     }
   ],
   "$defs": {
@@ -399,6 +407,24 @@
           "items": { "$ref": "#/$defs/identifier" }
         },
         "grade": { "$ref": "#/$defs/evidence_grade" }
+      }
+    },
+    "doctor_round": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["round", "blockers", "action"],
+      "properties": {
+        "round": { "$ref": "#/$defs/u32" },
+        "blockers": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/text" }
+        },
+        "action": { "$ref": "#/$defs/text" },
+        "stop_reason": { "$ref": "#/$defs/text" },
+        "head_commit": { "$ref": "#/$defs/identifier" },
+        "builder": { "$ref": "#/$defs/identifier" },
+        "model": { "$ref": "#/$defs/identifier" },
+        "session_id": { "$ref": "#/$defs/identifier" }
       }
     }
   }

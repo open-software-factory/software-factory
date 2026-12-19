@@ -396,6 +396,11 @@ enum PrDoctorAction {
     /// Read the pull request, its checks, its review threads and its
     /// mergeability, then print the plan. This slice reads only.
     Plan(PrDoctorPlanArgs),
+    /// Run one repair round with the configured builder and push at most
+    /// once with the supplied builder app token.
+    Run(PrDoctorRunArgs),
+    /// Read the journal for one pull request. Read-only.
+    Status(PrDoctorStatusArgs),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -424,6 +429,42 @@ struct PrDoctorPlanArgs {
     /// A file holding the review-threads JSON, instead of fetching it.
     #[arg(long, requires = "pr_json")]
     threads_json: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct PrDoctorRunArgs {
+    /// The pull request number.
+    #[arg(long)]
+    pr: u64,
+    /// The repository, as owner/name. Defaults to the origin remote.
+    #[arg(long)]
+    repo: Option<String>,
+    /// The most repair rounds allowed in total, counted from the journal and
+    /// the head commit's OSF-Doctor-Pass trailer.
+    #[arg(long, default_value_t = pr_doctor::run::DEFAULT_MAX_ROUNDS)]
+    max_rounds: u32,
+    /// The worktree at the pull request head. Defaults to this repository.
+    #[arg(long)]
+    worktree: Option<PathBuf>,
+    /// The checkout whose osf.toml selects the builder. Defaults to the worktree.
+    #[arg(long)]
+    config_root: Option<PathBuf>,
+    /// How to print the run report.
+    #[arg(long, value_enum, default_value_t = PrDoctorFormat::Text)]
+    format: PrDoctorFormat,
+}
+
+#[derive(Args)]
+struct PrDoctorStatusArgs {
+    /// The pull request number.
+    #[arg(long)]
+    pr: u64,
+    /// The repository, as owner/name. Defaults to the origin remote.
+    #[arg(long)]
+    repo: Option<String>,
+    /// How to print the status.
+    #[arg(long, value_enum, default_value_t = PrDoctorFormat::Text)]
+    format: PrDoctorFormat,
 }
 
 #[derive(Subcommand)]
@@ -1488,6 +1529,12 @@ fn pr_cmd(action: &PrAction) -> ExitCode {
         PrAction::Doctor {
             action: PrDoctorAction::Plan(args),
         } => pr_doctor_plan_cmd(args),
+        PrAction::Doctor {
+            action: PrDoctorAction::Run(args),
+        } => pr_doctor_run_cmd(args),
+        PrAction::Doctor {
+            action: PrDoctorAction::Status(args),
+        } => pr_doctor_status_cmd(args),
     }
 }
 
@@ -1559,6 +1606,129 @@ fn pr_doctor_plan_cmd(args: &PrDoctorPlanArgs) -> ExitCode {
         },
     }
     ExitCode::SUCCESS
+}
+
+fn pr_doctor_repo(repo: Option<&str>, prefix: &str) -> Result<String, ExitCode> {
+    match repo {
+        Some(repo) => Ok(repo.to_string()),
+        None => match osf::git::remote(Path::new(".")) {
+            Ok(origin) => Ok(format!("{}/{}", origin.owner, origin.name)),
+            Err(error) => {
+                eprintln!("{prefix}: cannot read the origin remote: {error}");
+                Err(ExitCode::from(2))
+            }
+        },
+    }
+}
+
+fn pr_doctor_state_dir(prefix: &str) -> Result<PathBuf, ExitCode> {
+    journal::state_dir().map_err(|error| {
+        eprintln!("{prefix}: {error}");
+        ExitCode::from(2)
+    })
+}
+
+fn pr_doctor_status_cmd(args: &PrDoctorStatusArgs) -> ExitCode {
+    const PREFIX: &str = "osf pr doctor status";
+    let repo = match pr_doctor_repo(args.repo.as_deref(), PREFIX) {
+        Ok(repo) => repo,
+        Err(code) => return code,
+    };
+    let state_dir = match pr_doctor_state_dir(PREFIX) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let status = match pr_doctor::run::status(&state_dir, &repo, &args.pr.to_string()) {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("{PREFIX}: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    match args.format {
+        PrDoctorFormat::Text => print!("{}", pr_doctor::run::render_status_text(&status)),
+        PrDoctorFormat::Json => match serde_json::to_string_pretty(&status) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("{PREFIX}: cannot print the status: {error}");
+                return ExitCode::from(2);
+            }
+        },
+    }
+    ExitCode::SUCCESS
+}
+
+fn pr_doctor_run_cmd(args: &PrDoctorRunArgs) -> ExitCode {
+    const PREFIX: &str = "osf pr doctor run";
+    let repo = match pr_doctor_repo(args.repo.as_deref(), PREFIX) {
+        Ok(repo) => repo,
+        Err(code) => return code,
+    };
+    let state_dir = match pr_doctor_state_dir(PREFIX) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let default_worktree =
+        osf::git::repo_root(Path::new(".")).unwrap_or_else(|_| Path::new(".").to_path_buf());
+    let worktree = args.worktree.clone().unwrap_or(default_worktree);
+    let config_root = args.config_root.clone().unwrap_or_else(|| worktree.clone());
+    let builder = match pr_doctor::builder::AgentBuilder::from_root(&config_root) {
+        Ok(builder) => builder,
+        Err(error) => {
+            eprintln!("{PREFIX}: cannot select the builder: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let token = std::env::var("OSF_BUILDER_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("GH_TOKEN").ok())
+        .or_else(|| std::env::var("GITHUB_TOKEN").ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let expected = std::env::var("OSF_BUILDER_IDENTITY")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let pr = args.pr.to_string();
+    let request = pr_doctor::run::RunRequest {
+        repo: &repo,
+        pr: &pr,
+        max_rounds: args.max_rounds,
+        worktree: &worktree,
+        state_dir: &state_dir,
+        expected_builder_login: expected.as_deref(),
+    };
+    let issues = pr_doctor::run::real_issue_source();
+    let clients = pr_doctor::run::RunClients {
+        gh: &github::RealGh,
+        issues: &issues,
+        builder: &builder,
+        identity: &pr_doctor::run::GhTokenIdentity,
+        worktree_ops: &pr_doctor::run::GitWorktree,
+        builder_token: token.as_deref(),
+    };
+    let report = match pr_doctor::run::run(&request, &clients) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("{PREFIX}: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    match args.format {
+        PrDoctorFormat::Text => print!("{}", pr_doctor::run::render_run_text(&report)),
+        PrDoctorFormat::Json => match serde_json::to_string_pretty(&report) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("{PREFIX}: cannot print the run report: {error}");
+                return ExitCode::from(2);
+            }
+        },
+    }
+    if report.outcome == pr_doctor::run::DoctorRunOutcome::Failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 /// One agent's row in `osf agents list`.
