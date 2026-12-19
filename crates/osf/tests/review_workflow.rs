@@ -1027,6 +1027,7 @@ const STABLE_INPUTS: &[&str] = &[
     "runs-on",
     "verifier-app-id",
     "allow-forks",
+    "builder-family",
 ];
 
 #[test]
@@ -1148,11 +1149,28 @@ fn an_input_reaches_no_script_text() {
                 "OSF_REPOSITORY",
                 "repository",
                 "ref",
-                "app-id"
+                "app-id",
+                "OSF_BUILDER_FAMILY"
             ]
             .contains(&key),
             "an input is used in a place other than a key, a condition or an env value: {}",
             line.trim()
+        );
+    }
+}
+
+#[test]
+fn every_review_job_passes_the_builder_family_override() {
+    let text = workflow_text();
+    for job in ["review-codex", "review-claude", "review-opencode", "review"] {
+        let body = job_body(&text, job);
+        assert!(
+            body.contains("OSF_BUILDER_FAMILY: ${{ inputs.builder-family }}"),
+            "{job} binds the builder-family input to the environment"
+        );
+        assert!(
+            body.contains("${OSF_BUILDER_FAMILY:+--builder-family $OSF_BUILDER_FAMILY}"),
+            "{job} passes the builder-family override to osf"
         );
     }
 }

@@ -33,4 +33,5 @@ jobs:
       runs-on: ${{ vars.OSF_REVIEW_RUNS_ON || '"ubuntu-latest"' }}
       verifier-app-id: ${{ vars.OSF_REVIEW_VERIFIER_APP_ID }}
       allow-forks: ${{ vars.OSF_REVIEW_FORKS == 'true' }}
+      builder-family: ${{ vars.OSF_BUILDER_FAMILY }}
 # osf:review-caller:end

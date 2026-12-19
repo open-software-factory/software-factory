@@ -1094,6 +1094,7 @@ change the caller, the called jobs, or the `osf` that runs them.
 | `runs-on` | no | `"ubuntu-latest"` | The runner label, written as JSON: a string or an array of labels. It must name a Linux runner with Docker. The adopter's own settings choose it, so the caller reads its variable and passes the value. |
 | `verifier-app-id` | yes | none | The id of the app that posts the review. It is not a secret. |
 | `allow-forks` | no | `false` | Review a fork's pull request too. A fork's pull request fails the check on purpose while this is `false`. |
+| `builder-family` | no | empty | Assume this builder family when old commits have no Code-Generator trailer. Empty keeps the trailer check. |
 
 Left out on purpose:
 
