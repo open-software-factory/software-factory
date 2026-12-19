@@ -225,7 +225,13 @@ jobs:
               workflow_run)
                 if [ -n "$WORKFLOW_RUN_PR" ]; then add_pr "$WORKFLOW_RUN_PR"; fi ;;
               workflow_dispatch)
-                if [ -n "$DISPATCH_PR" ]; then add_pr "$DISPATCH_PR"; fi ;;
+                if [ -n "$DISPATCH_PR" ]; then
+                  if ! [[ "$DISPATCH_PR" =~ ^[0-9]+$ ]]; then
+                    echo "pr-doctor: the dispatch pr must be a number" >&2
+                    exit 1
+                  fi
+                  add_pr "$DISPATCH_PR"
+                fi ;;
               schedule)
                 scheduled=1
                 while read -r pr; do
@@ -379,6 +385,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OSF_BUILDER_TOKEN: ${{ steps.builder-token.outputs.token }}
+          PR_NUMBER: ${{ matrix.pr }}
           OSF_BUILDER_IDENTITY: ${{ steps.builder-token.outputs.app-slug }}[bot]
           OSF_STATE_DIR: ${{ github.workspace }}/osf-state
           # The same provider credential is exposed under each supported
@@ -395,7 +402,7 @@ jobs:
           mkdir -p osf-state
           ./osf-bin/osf pr doctor run \
             --repo "${{ github.repository }}" \
-            --pr "${{ matrix.pr }}" \
+            --pr "$PR_NUMBER" \
             --max-rounds "${{ inputs.max-passes == null && 3 || inputs.max-passes }}" \
             --worktree "${{ github.workspace }}/pr" \
             --config-root "${{ github.workspace }}/base"

@@ -13,7 +13,12 @@ use std::path::Path;
 const MIN_LEN: usize = 8;
 
 /// The variables that carry a code-host token.
-const CODE_HOST_TOKENS: &[&str] = &["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"];
+const CODE_HOST_TOKENS: &[&str] = &[
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "OSF_BUILDER_TOKEN",
+];
 
 /// Every string leaf of a JSON login file, which is where an agent such as
 /// opencode keeps its provider key. The caller supplies the home, so a test

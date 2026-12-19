@@ -113,7 +113,7 @@ impl TokenIdentity for GhTokenIdentity {
         if token.is_empty() {
             return Err("the supplied builder token is empty".to_string());
         }
-        let query = "query { viewer { login databaseId } }";
+        let query = "query { viewer { login databaseId type: __typename } }";
         let output = Command::new("gh")
             .args([
                 "api",
