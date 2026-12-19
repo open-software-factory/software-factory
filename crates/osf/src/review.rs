@@ -11,22 +11,30 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 /// A byte budget on the final review or comment body. GitHub reads it, and
 /// a body over this is refused rather than silently truncated.
 pub const BODY_LIMIT: usize = 2000;
+
+/// The most inline comments one GitHub review carries. GitHub accepts a
+/// review with a few dozen inline comments but commits it and then returns
+/// HTTP 5xx for a larger batch, so findings past this number go into the
+/// review body instead.
+pub const MAX_INLINE_COMMENTS: usize = 30;
 
 /// One finding, as produced by a review pass.
 ///
 /// A finding with no `line` cannot be anchored inline and is appended to
 /// the body instead, under "Findings outside the diff". A finding whose
 /// `action` is `dismiss` is never posted at all.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Finding {
     pub id: String,
     pub path: String,
@@ -103,6 +111,10 @@ pub struct Plan {
     pub verdict: Verdict,
     pub body: String,
     pub comments: Vec<Comment>,
+    /// Findings that were anchored to the diff but did not fit in the
+    /// inline comment batch. They are already listed in [`Plan::body`] and
+    /// are rendered into the review body under their own heading.
+    pub overflow: Vec<Finding>,
 }
 
 /// The lines of each file that a pull request's diff shows on its right
@@ -230,6 +242,49 @@ fn unanchored_line(f: &Finding) -> String {
 /// The heading over the findings that cannot be inline comments.
 const OUTSIDE_HEADING: &str = "\n\n**Findings outside the diff**\n";
 
+/// The heading over findings that are on the diff but past the inline batch.
+fn overflow_heading() -> String {
+    format!("\n\n**Findings moved out of inline comments (limit {MAX_INLINE_COMMENTS})**\n")
+}
+
+/// The marker every review this command posts carries, naming the head
+/// commit the review belongs to and fingerprinting its inline comments. It
+/// lets a retry find a review GitHub committed before returning HTTP 5xx,
+/// without reusing a review whose verdict or comments differ.
+const REVIEW_MARKER_PREFIX: &str = "<!-- osf-review head=";
+const REVIEW_MARKER_SUFFIX: &str = " -->";
+
+/// The SHA-256 hex of the inline comments in order. Length prefixes keep two
+/// comment lists from sharing one byte layout.
+fn comments_fingerprint(comments: &[Comment]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"osf-review-comments-v1");
+    hasher.update((comments.len() as u64).to_le_bytes());
+    for comment in comments {
+        let path = comment.path.as_bytes();
+        let body = comment.body.as_bytes();
+        hasher.update((path.len() as u64).to_le_bytes());
+        hasher.update(path);
+        hasher.update(comment.line.to_le_bytes());
+        hasher.update((body.len() as u64).to_le_bytes());
+        hasher.update(body);
+    }
+    let mut out = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        write!(out, "{byte:02x}").expect("writing to a string never fails");
+    }
+    out
+}
+
+/// The marker for one head commit's review with these inline comments.
+#[must_use]
+pub fn review_marker(head_sha: &str, comments: &[Comment]) -> String {
+    format!(
+        "{REVIEW_MARKER_PREFIX}{head_sha} comments={}{REVIEW_MARKER_SUFFIX}",
+        comments_fingerprint(comments)
+    )
+}
+
 /// The words every line counting unshown findings ends with.
 const MORE_FINDINGS_MARK: &str = "in the run's saved artifact";
 
@@ -246,12 +301,12 @@ fn more_findings_line(count: usize) -> String {
 /// Bytes kept for the findings when a long summary has to be cut.
 const FINDINGS_BUDGET: usize = 500;
 
-/// `text` cut on a character boundary to [`BODY_LIMIT`] bytes, marked when cut.
-fn cut_to_limit(text: &str) -> String {
-    if text.len() <= BODY_LIMIT {
+/// `text` cut on a character boundary to `limit` bytes, marked when cut.
+fn cut_to_limit(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
         return text.to_string();
     }
-    let mut end = BODY_LIMIT.saturating_sub(SUMMARY_CUT.len());
+    let mut end = limit.saturating_sub(SUMMARY_CUT.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -261,45 +316,65 @@ fn cut_to_limit(text: &str) -> String {
 /// Marks a summary that was cut so the findings notice could fit.
 const SUMMARY_CUT: &str = "\n(summary shortened to fit)";
 
-/// `summary`, then as many of `findings` under [`OUTSIDE_HEADING`] as fit in
-/// [`BODY_LIMIT`], then a line counting the rest. A summary that leaves no
-/// room for the heading and the count line is cut at a character boundary
-/// and marked, so where a finding points never stops a review from posting.
-fn append_outside_findings(summary: &str, findings: &[&&Finding]) -> String {
-    let reserve =
-        OUTSIDE_HEADING.len() + FINDINGS_BUDGET.max(more_findings_line(findings.len()).len());
-    let room = BODY_LIMIT.saturating_sub(reserve);
+/// `summary`, then each non-empty `(heading, findings)` section, listing as
+/// many findings as fit in `limit` bytes and counting the rest, with a
+/// summary that leaves no room cut on a character boundary and marked, so
+/// where a finding points never stops a review from posting.
+fn append_finding_sections(
+    summary: &str,
+    sections: &[(&str, &[&Finding])],
+    limit: usize,
+) -> String {
+    let sections: Vec<(&str, &[&Finding])> = sections
+        .iter()
+        .copied()
+        .filter(|(_, findings)| !findings.is_empty())
+        .collect();
+    if sections.is_empty() {
+        return cut_to_limit(summary, limit);
+    }
+    let headings: usize = sections.iter().map(|(heading, _)| heading.len()).sum();
+    let counts: usize = sections
+        .iter()
+        .map(|(_, findings)| more_findings_line(findings.len()).len())
+        .sum();
+    let reserve = headings.saturating_add(counts.max(FINDINGS_BUDGET));
+    let room = limit.saturating_sub(reserve);
     let mut body = if summary.len() <= room {
         summary.to_string()
     } else {
-        let mut end = room.saturating_sub(SUMMARY_CUT.len());
-        while !summary.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}{SUMMARY_CUT}", summary.get(..end).unwrap_or_default())
+        cut_to_limit(summary, room)
     };
-    body.push_str(OUTSIDE_HEADING);
-    let mut shown = 0;
-    for finding in findings {
-        let line = unanchored_line(finding);
-        let remaining = findings.len() - shown - 1;
-        let tail = if remaining == 0 {
-            0
-        } else {
-            more_findings_line(remaining).len()
-        };
-        let needed = usize::from(shown != 0) + line.len() + tail;
-        if body.len() + needed > BODY_LIMIT {
-            break;
+    for (index, (heading, findings)) in sections.iter().enumerate() {
+        body.push_str(heading);
+        let later: usize = sections
+            .iter()
+            .skip(index + 1)
+            .map(|(heading, findings)| heading.len() + more_findings_line(findings.len()).len())
+            .sum();
+        let current_more = more_findings_line(findings.len()).len();
+        let mut shown = 0;
+        for finding in *findings {
+            let line = unanchored_line(finding);
+            let remaining = findings.len() - shown - 1;
+            let tail = if remaining == 0 {
+                0
+            } else {
+                more_findings_line(remaining).len()
+            };
+            let needed = usize::from(shown != 0) + line.len() + tail;
+            if body.len() + needed + later + current_more > limit {
+                break;
+            }
+            if shown > 0 {
+                body.push('\n');
+            }
+            body.push_str(&line);
+            shown += 1;
         }
-        if shown > 0 {
-            body.push('\n');
+        if shown < findings.len() {
+            body.push_str(&more_findings_line(findings.len() - shown));
         }
-        body.push_str(&line);
-        shown += 1;
-    }
-    if shown < findings.len() {
-        body.push_str(&more_findings_line(findings.len() - shown));
     }
     body
 }
@@ -368,22 +443,34 @@ pub fn plan_review_in_diff(
         (Some(_), None) => true,
         (Some(line), Some(diff)) => diff.contains(&f.path, line),
     };
-    let unanchored: Vec<&&Finding> = posted.iter().filter(|f| !anchored(f)).collect();
+    let unanchored: Vec<&Finding> = posted.iter().filter(|f| !anchored(f)).copied().collect();
+    let anchored_findings: Vec<&Finding> = posted.iter().filter(|f| anchored(f)).copied().collect();
+    let inline: Vec<&Finding> = anchored_findings
+        .iter()
+        .copied()
+        .take(MAX_INLINE_COMMENTS)
+        .collect();
+    let overflow: Vec<&Finding> = anchored_findings
+        .iter()
+        .copied()
+        .skip(MAX_INLINE_COMMENTS)
+        .collect();
     let mut body = summary.trim_end_matches('\n').to_string();
     if diff.is_some_and(|d| d.unavailable) && posted.iter().any(|f| f.line.is_some()) {
         body.push_str(
             "\n\n(inline placement was unavailable: the pull request's diff could not be read)",
         );
     }
-    if !unanchored.is_empty() {
-        body = append_outside_findings(&body, &unanchored);
-    }
+    let overflow_heading = overflow_heading();
+    let sections: Vec<(&str, &[&Finding])> = vec![
+        (OUTSIDE_HEADING, unanchored.as_slice()),
+        (overflow_heading.as_str(), overflow.as_slice()),
+    ];
     // Whatever made the summary long, the review posts: it is cut to the limit.
-    body = cut_to_limit(&body);
+    body = append_finding_sections(&body, &sections, BODY_LIMIT);
 
-    let comments = posted
+    let comments = inline
         .iter()
-        .filter(|f| anchored(f))
         .filter_map(|f| {
             f.line.map(|line| Comment {
                 path: f.path.clone(),
@@ -397,7 +484,40 @@ pub fn plan_review_in_diff(
         verdict,
         body,
         comments,
+        overflow: overflow.into_iter().cloned().collect(),
     })
+}
+
+/// The review body with the head marker in front when `body` does not
+/// already carry it, kept within [`BODY_LIMIT`].
+#[must_use]
+pub fn with_review_marker(body: &str, head_sha: &str, comments: &[Comment]) -> String {
+    let marker = review_marker(head_sha, comments);
+    if body.contains(&marker) {
+        return body.to_string();
+    }
+    let prefix = format!("{marker}\n\n");
+    let room = BODY_LIMIT.saturating_sub(prefix.len());
+    format!("{prefix}{}", cut_to_limit(body, room))
+}
+
+/// The body of the posted review: the pointer to the managed summary, the
+/// findings that overflowed the inline batch under their own heading, and
+/// the head marker. Every part stays within [`BODY_LIMIT`].
+#[must_use]
+pub fn review_body(
+    pointer: &str,
+    overflow: &[Finding],
+    head_sha: &str,
+    comments: &[Comment],
+) -> String {
+    let prefix = format!("{}\n\n", review_marker(head_sha, comments));
+    let room = BODY_LIMIT.saturating_sub(prefix.len());
+    let heading = overflow_heading();
+    let findings: Vec<&Finding> = overflow.iter().collect();
+    let sections: [(&str, &[&Finding]); 1] = [(heading.as_str(), findings.as_slice())];
+    let content = append_finding_sections(pointer, &sections, room);
+    format!("{prefix}{content}")
 }
 
 /// Reads a findings file and checks it holds a JSON array of findings.
@@ -448,6 +568,10 @@ pub enum PostAttempt {
         url: String,
     },
     RefusedSelfReview,
+    /// GitHub returned a 5xx. It may have committed the review before the
+    /// error, so the caller checks for a review already carrying the head
+    /// marker before treating this as a failure.
+    ServerError(String),
     Error(String),
 }
 
@@ -489,9 +613,7 @@ fn value_to_plain_string(value: &Value) -> String {
     }
 }
 
-fn parse_post_success(text: &str) -> Result<(String, String, String), String> {
-    let value: Value =
-        serde_json::from_str(text).map_err(|e| format!("cannot read gh's response: {e}"))?;
+fn parse_review_value(value: &Value) -> Result<(String, String, String), String> {
     let id = value
         .get("id")
         .map(value_to_plain_string)
@@ -509,6 +631,44 @@ fn parse_post_success(text: &str) -> Result<(String, String, String), String> {
     Ok((id, state, url))
 }
 
+fn parse_post_success(text: &str) -> Result<(String, String, String), String> {
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| format!("cannot read gh's response: {e}"))?;
+    parse_review_value(&value)
+}
+
+/// Whether `text` names an HTTP 5xx status in the forms `gh` prints, such
+/// as `(HTTP 502)`, `HTTP 500`, or a JSON `status` field.
+fn has_http_5xx(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find("http ") {
+        let after = &rest[at + "http ".len()..];
+        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+        if digits.len() == 3 {
+            if let Ok(code) = digits.parse::<u16>() {
+                if (500..600).contains(&code) {
+                    return true;
+                }
+            }
+        }
+        rest = after;
+    }
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        for key in ["status", "statusCode", "status_code", "api_error_status"] {
+            if let Some(code) = value.get(key).and_then(Value::as_u64) {
+                if (500..600).contains(&code) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Turns the raw result of one `gh` call into a [`PostAttempt`]. Pure: it
 /// never runs a command, so it can be tested with a literal string standing
 /// in for whatever `gh` printed.
@@ -522,9 +682,120 @@ pub fn classify_post_result(success: bool, output_text: &str) -> PostAttempt {
     }
     if output_text.contains("on your own pull request") {
         PostAttempt::RefusedSelfReview
+    } else if has_http_5xx(output_text) {
+        PostAttempt::ServerError(output_text.trim().to_string())
     } else {
         PostAttempt::Error(output_text.trim().to_string())
     }
+}
+
+/// The review state GitHub reports for a posted review `event`.
+fn review_state_for_event(event: &str) -> Result<&'static str, String> {
+    match event {
+        "APPROVE" => Ok("APPROVED"),
+        "REQUEST_CHANGES" => Ok("CHANGES_REQUESTED"),
+        "COMMENT" => Ok("COMMENTED"),
+        other => Err(format!("unknown review event '{other}'")),
+    }
+}
+
+/// The inline comments in a review payload built by [`payload`].
+fn payload_comments(payload: &Value) -> Result<Vec<Comment>, String> {
+    let items = payload
+        .get("comments")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "the review payload has no comments array".to_string())?;
+    items
+        .iter()
+        .map(|item| {
+            let path = item
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "a review comment has no path".to_string())?;
+            let line = item
+                .get("line")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "a review comment has no line".to_string())?;
+            let body = item
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "a review comment has no body".to_string())?;
+            Ok(Comment {
+                path: path.to_string(),
+                line,
+                body: body.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Finds a review already on the pull request that matches the exact payload:
+/// the head commit, the review body, the verdict state, the inline comments
+/// named by their fingerprint in the marker, and the viewer as author.
+/// `text` is the review list response, either one page or the pages
+/// `gh api --paginate --slurp` returns. `viewer_login` is called only when a
+/// review matches everything else.
+///
+/// # Errors
+/// Returns a message when the response is not JSON or is not a review list,
+/// when the payload lacks the fields [`payload`] writes, or when a matching
+/// review has no id, state, or URL.
+pub fn find_existing_review(
+    text: &str,
+    head_sha: &str,
+    viewer_login: &dyn Fn() -> Option<String>,
+    payload: &Value,
+) -> Result<Option<PostAttempt>, String> {
+    let expected_body = payload
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "the review payload has no body".to_string())?;
+    let event = payload
+        .get("event")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "the review payload has no event".to_string())?;
+    let expected_state = review_state_for_event(event)?;
+    let expected_comments = payload_comments(payload)?;
+    let marker = review_marker(head_sha, &expected_comments);
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| format!("cannot read the reviews: {e}"))?;
+    let pages: Vec<&Value> = match &value {
+        Value::Array(pages) if pages.iter().all(Value::is_array) => pages.iter().collect(),
+        page @ Value::Array(_) => vec![page],
+        _ => return Err("the reviews response is not an array".to_string()),
+    };
+    let mut viewer: Option<Option<String>> = None;
+    for page in pages {
+        let Some(items) = page.as_array() else {
+            return Err("the reviews response is not an array".to_string());
+        };
+        for item in items {
+            if item.get("commit_id").and_then(Value::as_str) != Some(head_sha) {
+                continue;
+            }
+            let body = item.get("body").and_then(Value::as_str).unwrap_or_default();
+            if !body.contains(&marker) || body != expected_body {
+                continue;
+            }
+            if item.get("state").and_then(Value::as_str) != Some(expected_state) {
+                continue;
+            }
+            let author = item
+                .get("user")
+                .and_then(|user| user.get("login"))
+                .and_then(Value::as_str);
+            let login = viewer.get_or_insert_with(viewer_login);
+            let Some(login) = login.as_deref() else {
+                continue;
+            };
+            if author != Some(login) {
+                continue;
+            }
+            let (id, state, url) = parse_review_value(item)?;
+            return Ok(Some(PostAttempt::Success { id, state, url }));
+        }
+    }
+    Ok(None)
 }
 
 /// Builds the advisory comment payload that follows a self-review refusal:
@@ -586,7 +857,9 @@ pub fn after_first_attempt(attempt: PostAttempt, plan: &Plan, head_sha: &str) ->
                 Err(e) => NextStep::Done(Outcome::Rejected(e)),
             }
         }
-        PostAttempt::Error(e) => NextStep::Done(Outcome::PostFailed(e)),
+        PostAttempt::ServerError(e) | PostAttempt::Error(e) => {
+            NextStep::Done(Outcome::PostFailed(e))
+        }
     }
 }
 
@@ -605,7 +878,7 @@ pub fn after_fallback_attempt(attempt: PostAttempt, plan: &Plan) -> Outcome {
         PostAttempt::RefusedSelfReview => {
             Outcome::PostFailed("gh refused the fallback comment as well".to_string())
         }
-        PostAttempt::Error(e) => Outcome::PostFailed(e),
+        PostAttempt::ServerError(e) | PostAttempt::Error(e) => Outcome::PostFailed(e),
     }
 }
 
@@ -708,10 +981,191 @@ mod tests {
 
     #[test]
     fn classify_post_result_treats_other_failures_as_errors() {
-        let text = "gh: some other failure (HTTP 500)";
+        let text = "gh: rate limited (HTTP 403)";
         assert_eq!(
             classify_post_result(false, text),
             PostAttempt::Error(text.to_string())
+        );
+    }
+
+    #[test]
+    fn classify_post_result_marks_a_server_error_as_ambiguous() {
+        for text in [
+            "gh: Server Error (HTTP 502)",
+            "HTTP 500",
+            r#"{"message":"Server Error","status":504}"#,
+        ] {
+            assert_eq!(
+                classify_post_result(false, text),
+                PostAttempt::ServerError(text.to_string()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn find_existing_review_matches_the_head_marker_and_not_another_review() {
+        let comments = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix this".to_string(),
+        }];
+        let marker = review_marker("abc123", &comments);
+        let matching_body = format!("pointer\n\n{marker}");
+        let expected = payload("abc123", &matching_body, "REQUEST_CHANGES", &comments);
+        let text = json!([[
+            {"id": 1, "state": "CHANGES_REQUESTED", "html_url": "https://example.invalid/1", "commit_id": "other", "body": matching_body, "user": {"login": "bot"}},
+            {"id": 2, "state": "CHANGES_REQUESTED", "html_url": "https://example.invalid/2", "commit_id": "abc123", "body": "no marker", "user": {"login": "bot"}},
+            {"id": 3, "state": "CHANGES_REQUESTED", "html_url": "https://example.invalid/3", "commit_id": "abc123", "body": matching_body, "user": {"login": "attacker"}},
+            {"id": 4, "state": "CHANGES_REQUESTED", "html_url": "https://example.invalid/4", "commit_id": "abc123", "body": matching_body, "user": {"login": "bot"}}
+        ]])
+        .to_string();
+        assert_eq!(
+            find_existing_review(&text, "abc123", &|| Some("bot".to_string()), &expected),
+            Ok(Some(PostAttempt::Success {
+                id: "4".to_string(),
+                state: "CHANGES_REQUESTED".to_string(),
+                url: "https://example.invalid/4".to_string(),
+            }))
+        );
+        let never =
+            || -> Option<String> { panic!("viewer lookup must wait for a matching review") };
+        assert_eq!(
+            find_existing_review("[[]]", "abc123", &never, &expected),
+            Ok(None)
+        );
+        assert_eq!(
+            find_existing_review("[]", "abc123", &never, &expected),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn find_existing_review_requires_the_same_verdict() {
+        let comments = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix this".to_string(),
+        }];
+        let marker = review_marker("abc123", &comments);
+        let body = format!("pointer\n\n{marker}");
+        let expected = payload("abc123", &body, "REQUEST_CHANGES", &comments);
+        for state in ["APPROVED", "COMMENTED"] {
+            let text = json!([[{
+                "id": 5,
+                "state": state,
+                "html_url": "https://example.invalid/5",
+                "commit_id": "abc123",
+                "body": body,
+                "user": {"login": "bot"}
+            }]])
+            .to_string();
+            assert_eq!(
+                find_existing_review(&text, "abc123", &|| Some("bot".to_string()), &expected),
+                Ok(None),
+                "a review in state {state} must not be reused for REQUEST_CHANGES"
+            );
+        }
+    }
+
+    #[test]
+    fn find_existing_review_requires_the_same_inline_comments() {
+        let existing_comments = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix this".to_string(),
+        }];
+        let expected_comments = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix something else".to_string(),
+        }];
+        let existing_body = format!("pointer\n\n{}", review_marker("abc123", &existing_comments));
+        let expected_body = format!("pointer\n\n{}", review_marker("abc123", &expected_comments));
+        let expected = payload(
+            "abc123",
+            &expected_body,
+            "REQUEST_CHANGES",
+            &expected_comments,
+        );
+        let text = json!([[{
+            "id": 6,
+            "state": "CHANGES_REQUESTED",
+            "html_url": "https://example.invalid/6",
+            "commit_id": "abc123",
+            "body": existing_body,
+            "user": {"login": "bot"}
+        }]])
+        .to_string();
+        assert_eq!(
+            find_existing_review(&text, "abc123", &|| Some("bot".to_string()), &expected),
+            Ok(None)
+        );
+        assert_ne!(
+            review_marker("abc123", &existing_comments),
+            review_marker("abc123", &expected_comments)
+        );
+    }
+
+    #[test]
+    fn review_marker_fingerprints_every_inline_comment_field() {
+        let base = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix this".to_string(),
+        }];
+        let marker = review_marker("abc123", &base);
+        let variants = [
+            vec![Comment {
+                path: "OTHER.md".to_string(),
+                line: 1,
+                body: "fix this".to_string(),
+            }],
+            vec![Comment {
+                path: "README.md".to_string(),
+                line: 2,
+                body: "fix this".to_string(),
+            }],
+            vec![Comment {
+                path: "README.md".to_string(),
+                line: 1,
+                body: "fix that".to_string(),
+            }],
+            Vec::new(),
+            vec![
+                base.first().expect("one base comment").clone(),
+                Comment {
+                    path: "README.md".to_string(),
+                    line: 2,
+                    body: "another".to_string(),
+                },
+            ],
+        ];
+        for variant in variants {
+            assert_ne!(marker, review_marker("abc123", &variant), "{variant:?}");
+        }
+    }
+
+    #[test]
+    fn a_server_error_after_no_committed_review_still_fails_the_post() {
+        let findings = vec![finding(
+            "cor-01",
+            "README.md",
+            Some(1),
+            "major",
+            "should-fix",
+        )];
+        let plan = plan_review(&findings, "Summary.\n", &default_block_on()).expect("plans");
+        let next = after_first_attempt(
+            PostAttempt::ServerError("gh: Server Error (HTTP 502)".to_string()),
+            &plan,
+            "deadbeef",
+        );
+        assert_eq!(
+            next,
+            NextStep::Done(Outcome::PostFailed(
+                "gh: Server Error (HTTP 502)".to_string()
+            ))
         );
     }
 
@@ -1180,5 +1634,108 @@ mod tests {
         assert!(b.body.contains("in-1"), "{}", b.body);
         assert!(b.body.contains("summary shortened"), "{}", b.body);
         assert_eq!(a.verdict, b.verdict);
+    }
+
+    #[test]
+    fn inline_comments_are_capped_and_the_overflow_is_labelled_in_the_body() {
+        let diff = DiffLines::parse(DIFF);
+        let findings: Vec<Finding> = (1..=35)
+            .map(|n| {
+                finding(
+                    &format!("in-{n}"),
+                    "src/a.rs",
+                    Some(2),
+                    "major",
+                    "should-fix",
+                )
+            })
+            .collect();
+        let plan = plan_review_in_diff(
+            &findings,
+            "Summary.",
+            &default_block_on(),
+            None,
+            Some(&diff),
+        )
+        .expect("plans");
+        assert_eq!(plan.comments.len(), MAX_INLINE_COMMENTS);
+        assert_eq!(plan.comments.len(), 30);
+        assert_eq!(plan.overflow.len(), 5);
+        assert_eq!(plan.overflow.first().map(|f| f.id.as_str()), Some("in-31"));
+        assert!(
+            plan.body.contains("Findings moved out of inline comments"),
+            "{}",
+            plan.body
+        );
+        assert!(plan.body.contains("limit 30"), "{}", plan.body);
+        assert!(plan.body.contains("in-31"), "{}", plan.body);
+        assert!(plan.body.contains("in-35"), "{}", plan.body);
+        assert!(!plan.body.contains("in-30"), "{}", plan.body);
+        assert!(plan.body.len() <= BODY_LIMIT, "{}", plan.body.len());
+        assert_eq!(plan.verdict, Verdict::RequestChanges);
+
+        let body = review_body("See the summary.", &plan.overflow, "abc123", &plan.comments);
+        assert!(
+            body.starts_with(&review_marker("abc123", &plan.comments)),
+            "{body}"
+        );
+        assert!(body.contains("See the summary."), "{body}");
+        assert!(
+            body.contains("Findings moved out of inline comments"),
+            "{body}"
+        );
+        assert!(body.contains("in-31"), "{body}");
+        assert!(body.contains("in-35"), "{body}");
+        assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+    }
+
+    #[test]
+    fn a_review_body_with_many_overflow_findings_stays_within_the_limit() {
+        let diff = DiffLines::parse(DIFF);
+        let findings: Vec<Finding> = (1..=120)
+            .map(|n| Finding {
+                body: "x".repeat(80),
+                ..finding(
+                    &format!("in-{n}"),
+                    "src/a.rs",
+                    Some(2),
+                    "major",
+                    "should-fix",
+                )
+            })
+            .collect();
+        let plan = plan_review_in_diff(
+            &findings,
+            "Summary.",
+            &default_block_on(),
+            None,
+            Some(&diff),
+        )
+        .expect("plans");
+        assert_eq!(plan.comments.len(), 30);
+        let body = review_body("See the summary.", &plan.overflow, "abc123", &plan.comments);
+        assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+        assert!(body.contains("in-31"), "{body}");
+        assert!(
+            body.contains("more findings are in the run's saved artifact"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn a_marker_is_added_once_and_the_body_stays_within_the_limit() {
+        let comments = vec![Comment {
+            path: "README.md".to_string(),
+            line: 1,
+            body: "fix this".to_string(),
+        }];
+        let marker = review_marker("abc123", &comments);
+        let body = with_review_marker("Summary.", "abc123", &comments);
+        assert!(body.starts_with(&marker), "{body}");
+        assert_eq!(with_review_marker(&body, "abc123", &comments), body);
+        let long = "x".repeat(BODY_LIMIT + 100);
+        let cut = with_review_marker(&long, "abc123", &comments);
+        assert!(cut.len() <= BODY_LIMIT, "{}", cut.len());
+        assert!(cut.starts_with(&marker), "{cut}");
     }
 }
