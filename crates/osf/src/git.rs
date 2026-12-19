@@ -358,7 +358,18 @@ pub fn amend_head_message(dir: &Path, message: &str) -> Result<(), GitError> {
     std::fs::write(&path, message)
         .map_err(|e| GitError(format!("cannot write {}: {e}", path.display())))?;
     let path_text = path.to_string_lossy().into_owned();
-    let result = run(dir, &["commit", "--amend", "--quiet", "-F", &path_text]);
+    let result = run(
+        dir,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--amend",
+            "--quiet",
+            "-F",
+            &path_text,
+        ],
+    );
     result.map(|_| ())?;
     let _ = std::fs::remove_file(&path);
     Ok(())
@@ -379,9 +390,21 @@ pub fn push_with_token(
 ) -> Result<(), GitError> {
     let credential = crate::assets::base64_encode(&format!("x-access-token:{token}"));
     let header = format!("http.extraheader=AUTHORIZATION: basic {credential}");
-    run(dir, &["-c", &header, "push", "--quiet", remote, refspec])
-        .map(|_| ())
-        .map_err(|_| GitError("git push failed".to_string()))
+    run(
+        dir,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            &header,
+            "push",
+            "--quiet",
+            remote,
+            refspec,
+        ],
+    )
+    .map(|_| ())
+    .map_err(|_| GitError("git push failed".to_string()))
 }
 
 /// Paths staged for commit: added, copied, modified or renamed. A deleted
