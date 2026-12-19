@@ -176,6 +176,7 @@ pub enum Payload {
     CheckpointComplete(CheckpointComplete),
     ReviewAnswer(ReviewAnswer),
     ReviewDecision(ReviewDecision),
+    DoctorRound(DoctorRound),
 }
 
 /// A run beginning against a work item.
@@ -326,6 +327,28 @@ pub struct ReviewDecision {
     pub threshold: Option<f64>,
     pub builder_families: Vec<String>,
     pub grade: String,
+}
+
+/// One PR Doctor repair round, or the outcome of stopping before a repair
+/// round. `round` is the repair round number; zero means no repair round has
+/// started yet. `blockers` is the plan's blocker list in text, `action` is the
+/// last action this invocation took, and `stop_reason` is set on the final
+/// round of an invocation (or on a stop before any repair round).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DoctorRound {
+    pub round: u32,
+    pub blockers: Vec<String>,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// The parts of a new event a caller supplies; the journal fills in the
@@ -483,6 +506,19 @@ mod tests {
             ),
             ("review-answer", review_answer()),
             ("review-decision", review_decision()),
+            (
+                "doctor-round",
+                Payload::DoctorRound(DoctorRound {
+                    round: 1,
+                    blockers: vec!["check ci failed (FAILURE)".into()],
+                    action: "pushed 1 commit(s) to feat/example as example[bot]".into(),
+                    stop_reason: Some("pushed; waiting for the checks and review".into()),
+                    head_commit: Some("abc123".into()),
+                    builder: Some("example-agent".into()),
+                    model: Some("example-model".into()),
+                    session_id: Some("session-1".into()),
+                }),
+            ),
         ];
         for (name, payload) in &cases {
             round_trip(name, payload);

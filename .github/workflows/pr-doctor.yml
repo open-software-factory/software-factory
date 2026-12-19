@@ -5,10 +5,11 @@ name: pr doctor
 # docs/architecture/pr-doctor.md for the command surface, the workflow
 # boundary, the triggers and the safeguards.
 #
-# This slice is plan only. The job reads the pull request, its checks, its
-# unresolved review threads and its mergeability, then prints the blockers and
-# the next action. It never mints the builder app token, starts a builder
-# agent, comments, pushes, approves or merges. The write path is the next slice.
+# The build, plan and sweep jobs are read-only. The write job runs one repair
+# round with the configured builder in a pull request head worktree, checks
+# the commits, and pushes the branch at most once with a short-lived builder
+# app token minted only in that job. No job merges, approves or force-pushes,
+# and the builder process never receives the app private key or the token.
 #
 # An adopter calls this file by a full commit SHA and passes the same SHA as
 # the factory-ref input. osf's own repository runs it directly, so the input is
@@ -28,12 +29,12 @@ on:
         required: false
         default: ""
       builder-app-id:
-        description: The id of the builder app that the run slice will use. The plan job declares it and does not use it.
+        description: The id of the builder app whose token the write job mints. The plan job does not use it.
         type: string
         required: false
         default: ""
       max-passes:
-        description: The most repair rounds the run slice may take. The plan job declares it and does not use it.
+        description: The most repair rounds in total. The write job passes it as --max-rounds. The plan job does not use it.
         type: number
         required: false
         default: 3
@@ -42,6 +43,13 @@ on:
         type: string
         required: false
         default: '"ubuntu-latest"'
+    secrets:
+      OSF_BUILDER_APP_PRIVATE_KEY:
+        description: The private key of the builder app. Only the write job reads it.
+        required: false
+      OSF_BUILDER_PROVIDER_CREDENTIAL:
+        description: The configured builder agent's provider credential, exposed only to the write job under the credential variable names in crates/osf/src/agents.rs.
+        required: false
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_run:
@@ -65,14 +73,14 @@ permissions:
 # the sweep group, so two sweeps never run at once. A new event cancels an older
 # plan for the same pull request.
 concurrency:
-  group: pr-doctor-${{ github.repository }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr || 'sweep' }}
+  group: pr-doctor-${{ github.repository }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   build:
     name: pr doctor build
-    # Build only when a plan or a sweep can run. A workflow_run from a
-    # successful upstream run has nothing to do in this read-only slice.
+    # Build only when a plan, sweep or repair round can run. A workflow_run
+    # from a successful upstream run has nothing to do yet.
     if: >-
       github.event_name == 'pull_request_target' ||
       github.event_name == 'workflow_dispatch' ||
@@ -144,13 +152,110 @@ jobs:
           path: osf-src/target/release/osf
           if-no-files-found: error
 
+  trigger:
+    name: pr doctor trigger
+    if: >-
+      (inputs.builder-app-id != '' || vars.OSF_BUILDER_APP_ID != '') &&
+      ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure') ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule')
+    runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      has_prs: ${{ steps.select.outputs.has_prs }}
+    steps:
+      - name: Restrict this job's outbound network access
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+
+      # This read-only job chooses the pull requests the write job may repair.
+      # It skips a workflow_run whose actor is an app bot, a head commit that
+      # already carries a doctor pass at the pass cap, drafts, closed and fork
+      # pull requests, and on a schedule a pull request with neither a conflict
+      # nor a doctor pass marker. It never mints a token and never writes.
+      - name: Select the pull requests to repair
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_ACTOR: ${{ github.event.workflow_run.actor.login }}
+          WORKFLOW_RUN_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          DISPATCH_PR: ${{ github.event.inputs.pr }}
+          MAX_PASSES: ${{ inputs.max-passes == null && 3 || inputs.max-passes }}
+        run: |
+          set -euo pipefail
+          repo="${{ github.repository }}"
+          items="[]"
+          scheduled=0
+          if [ "$EVENT_NAME" = "workflow_run" ] && [[ "$WORKFLOW_RUN_ACTOR" == *"[bot]" ]]; then
+            echo "pr-doctor: skipping a workflow_run triggered by the app actor $WORKFLOW_RUN_ACTOR" >&2
+          else
+            add_pr() {
+              local pr="$1"
+              local info head_sha state draft fork mergeable message pass
+              info=$(gh api "repos/$repo/pulls/$pr" --jq '{pr: .number, head_sha: .head.sha, head_ref: .head.ref, head_repo: .head.repo.full_name, base_sha: .base.sha, fork: (.head.repo.full_name != .base.repo.full_name), state: .state, draft: .draft, mergeable: .mergeable}')
+              mergeable=$(gh pr view "$pr" --repo "$repo" --json mergeable --jq .mergeable)
+              head_sha=$(printf '%s' "$info" | jq -r '.head_sha')
+              state=$(printf '%s' "$info" | jq -r '.state')
+              draft=$(printf '%s' "$info" | jq -r '.draft')
+              fork=$(printf '%s' "$info" | jq -r '.fork')
+              if [ "$state" != "open" ] || [ "$draft" = "true" ] || [ "$fork" = "true" ]; then
+                echo "pr-doctor: skipping pull request $pr: state=$state draft=$draft fork=$fork" >&2
+                return
+              fi
+              message=$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.message')
+              pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
+              if [ -n "$pass" ] && [ "$pass" -ge "$MAX_PASSES" ]; then
+                echo "pr-doctor: skipping pull request $pr: head commit records doctor pass $pass, at the pass cap $MAX_PASSES" >&2
+                return
+              fi
+              if [ "$scheduled" = "1" ] && [ "$mergeable" != "CONFLICTING" ] && [ -z "$pass" ]; then
+                return
+              fi
+              items=$(jq -c --argjson item "$info" '. + [$item]' <<<"$items")
+            }
+            case "$EVENT_NAME" in
+              workflow_run)
+                if [ -n "$WORKFLOW_RUN_PR" ]; then add_pr "$WORKFLOW_RUN_PR"; fi ;;
+              workflow_dispatch)
+                if [ -n "$DISPATCH_PR" ]; then
+                  if ! [[ "$DISPATCH_PR" =~ ^[0-9]+$ ]]; then
+                    echo "pr-doctor: the dispatch pr must be a number" >&2
+                    exit 1
+                  fi
+                  add_pr "$DISPATCH_PR"
+                fi ;;
+              schedule)
+                scheduled=1
+                while read -r pr; do
+                  [ -n "$pr" ] || continue
+                  add_pr "$pr"
+                done < <(gh pr list --repo "$repo" --state open --limit 200 --json number --jq '.[].number')
+                ;;
+            esac
+          fi
+          matrix=$(jq -cn --argjson include "$items" '{include: $include}')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          if [ "$items" = "[]" ]; then
+            echo "has_prs=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_prs=true" >> "$GITHUB_OUTPUT"
+          fi
+
   plan:
     name: pr doctor plan
     needs: build
     # A pull request event and a manual dispatch name one pull request. A
     # workflow_run names one only when the upstream run belongs to a pull
-    # request, and only a failed run starts a plan. On success the run slice
-    # stops a waiting round, and this read-only slice does nothing.
+    # request, and only a failed run starts a plan. On success neither the
+    # plan nor the write job does anything yet.
     if: >-
       (github.event_name == 'pull_request_target' && github.event.pull_request.number) ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.pr) ||
@@ -187,6 +292,120 @@ jobs:
           set -euo pipefail
           chmod +x osf-bin/osf
           ./osf-bin/osf pr doctor plan --repo "${{ github.repository }}" --pr "$PR_NUMBER" --format text
+
+  run:
+    name: pr doctor run
+    needs: [build, trigger]
+    if: needs.trigger.outputs.has_prs == 'true' && (inputs.builder-app-id != '' || vars.OSF_BUILDER_APP_ID != '')
+    runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      issues: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.trigger.outputs.matrix) }}
+    concurrency:
+      group: pr-doctor-run-${{ github.repository }}-${{ matrix.pr }}
+      cancel-in-progress: true
+    steps:
+      # This job holds the builder app private key and provider credential as
+      # job secrets; only this job mints the builder app token. The plan and
+      # sweep jobs never see any of them. The allow-list names every provider
+      # host, since the configured builder is chosen in osf.toml.
+      - name: Restrict this job's outbound network access
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            api.deepseek.com:443
+            api.openai.com:443
+            auth.openai.com:443
+            chatgpt.com:443
+            api.anthropic.com:443
+            openrouter.ai:443
+            opencode.ai:443
+            api.opencode.ai:443
+            models.opencode.ai:443
+
+      - name: Require the Linux runner with the Rust toolchain this workflow assumes
+        if: runner.os != 'Linux'
+        run: |
+          echo "pr-doctor: the runs-on input must name a Linux runner" >&2
+          exit 1
+
+      # The base commit is trusted configuration: osf.toml there selects the
+      # builder. The pull request head is a separate worktree the builder may
+      # edit; nothing built or run in this workflow comes from it except the
+      # selected builder command named in the base osf.toml.
+      - name: Check out the base commit as configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ matrix.base_sha }}
+          path: base
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the pull request head worktree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.head_repo }}
+          ref: ${{ matrix.head_sha }}
+          path: pr
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Fetch the built osf
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: osf-binary
+          path: osf-bin
+
+      # The builder app token is minted only here and passed to osf. The
+      # builder process itself gets neither this token nor the app private key.
+      - name: Mint the builder app token
+        id: builder-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ inputs.builder-app-id || vars.OSF_BUILDER_APP_ID }}
+          private-key: ${{ secrets.OSF_BUILDER_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # One repair round. The command checks the plan, runs the configured
+      # builder in the head worktree, validates the commits, pushes at most
+      # once with the builder token, and journals the outcome. It never
+      # merges, approves, force-pushes or edits a human comment.
+      - name: Run one PR Doctor repair round
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OSF_BUILDER_TOKEN: ${{ steps.builder-token.outputs.token }}
+          PR_NUMBER: ${{ matrix.pr }}
+          OSF_BUILDER_IDENTITY: ${{ steps.builder-token.outputs.app-slug }}[bot]
+          OSF_STATE_DIR: ${{ github.workspace }}/osf-state
+          # The same provider credential is exposed under each supported
+          # builder agent's own credential variable name from
+          # crates/osf/src/agents.rs. osf passes only the selected builder's
+          # listed variable to the builder process.
+          DEEPSEEK_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
+          CODEX_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
+          OPENCODE_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
+        run: |
+          set -euo pipefail
+          chmod +x osf-bin/osf
+          mkdir -p osf-state
+          ./osf-bin/osf pr doctor run \
+            --repo "${{ github.repository }}" \
+            --pr "$PR_NUMBER" \
+            --max-rounds "${{ inputs.max-passes == null && 3 || inputs.max-passes }}" \
+            --worktree "${{ github.workspace }}/pr" \
+            --config-root "${{ github.workspace }}/base"
 
   sweep:
     name: pr doctor conflict sweep

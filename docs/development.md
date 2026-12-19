@@ -1141,17 +1141,31 @@ PR Doctor is a separate reusable workflow, `.github/workflows/pr-doctor.yml`.
 The design is `docs/architecture/pr-doctor.md`. A caller may use it without the
 review check, and the review check without it.
 
-This slice is read-only. The command reads one pull request and prints its
-blockers and the next action, as text or JSON:
+The commands are:
 
 ```sh
 osf pr doctor plan --pr <number> --repo <owner/name>
+osf pr doctor run --pr <number> --repo <owner/name> [--max-rounds N]
+osf pr doctor status --pr <number> --repo <owner/name>
 ```
 
-It never calls a model and never writes. The plan job uses the factory repository
-and the pinned factory SHA inputs, and the runner input. The builder app id and
-the pass cap inputs are declared now for the run slice. The plan job does not
-mint the builder token.
+Plan reads one pull request and prints its blockers and the next action as text
+or JSON, with no model call and no write. Run performs one repair round with the
+configured builder from the base `osf.toml`, checks the builder's commits,
+pushes the head branch at most once with the builder app token in
+`OSF_BUILDER_TOKEN` (or `GH_TOKEN`/`GITHUB_TOKEN` when that is unset), and
+journals the outcome. Status reads that journal and
+writes nothing. One invocation runs one round; the workflow triggers the next
+round under the pass cap.
+
+The build, trigger, plan and sweep jobs use the repository token and read
+permissions only. The write job alone reads `OSF_BUILDER_APP_PRIVATE_KEY` and
+`OSF_BUILDER_PROVIDER_CREDENTIAL`, mints the builder token, and holds the
+builder app id (the builder-app-id input, or the `OSF_BUILDER_APP_ID`
+repository variable for osf's own direct triggers). The pass cap comes from
+the max-passes input. The runner comes from the runs-on input. The builder
+process receives neither the app private key nor the code-host token. A live
+run with a real builder has not been verified in this repository's tests.
 
 Adopters copy `pr-doctor.yml` and pin the factory SHA by hand. osf has no adopt
 or sync command yet. Re-running adoption therefore does not update the workflow

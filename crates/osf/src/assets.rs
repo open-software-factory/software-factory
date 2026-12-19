@@ -73,7 +73,7 @@ fn table_char(index: u8) -> char {
 /// the one `git push` that needs to send an HTTP `Authorization` header
 /// does not pull in a dependency for it.
 #[must_use]
-fn base64_encode(input: &str) -> String {
+pub(crate) fn base64_encode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -261,20 +261,10 @@ fn commit(dir: &Path, path: &str) -> Result<(), AssetsError> {
 /// only as an `http.extraheader` on this one command: never folded into the
 /// remote URL, never written to `.git/config`, never touching disk.
 fn push(dir: &Path, branch: &str, token: Option<&str>) -> Result<bool, AssetsError> {
-    let mut args: Vec<String> = Vec::new();
-    let header;
     if let Some(token) = token {
-        let credential = base64_encode(&format!("x-access-token:{token}"));
-        header = format!("http.extraheader=AUTHORIZATION: basic {credential}");
-        args.push("-c".to_string());
-        args.push(header);
+        return Ok(crate::git::push_with_token(dir, "origin", branch, token).is_ok());
     }
-    args.push("push".to_string());
-    args.push("--quiet".to_string());
-    args.push("origin".to_string());
-    args.push(branch.to_string());
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = run_git(dir, &refs)?;
+    let output = run_git(dir, &["push", "--quiet", "origin", branch])?;
     Ok(output.status.success())
 }
 

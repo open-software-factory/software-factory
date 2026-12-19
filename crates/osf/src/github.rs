@@ -830,7 +830,7 @@ impl GhClient for RealGh {
                 "--repo",
                 repo,
                 "--json",
-                "number,state,isDraft,mergeable,baseRefName,headRefName,body,url",
+                "number,state,isDraft,mergeable,baseRefName,headRefName,headRefOid,isCrossRepository,body,url",
             ])
             .output()
             .map_err(|e| StatusError::new(format!("cannot run gh: {e}")))?;

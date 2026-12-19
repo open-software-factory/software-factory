@@ -354,6 +354,12 @@ fn event_line(event: &Event) -> String {
                 decision.verdict, decision.score, decision.threshold, lenses
             )
         }
+        Payload::DoctorRound(round) => format!(
+            "doctor round: {} round {} - {}",
+            round.action,
+            round.round,
+            round.stop_reason.as_deref().unwrap_or("in progress")
+        ),
     }
 }
 #[cfg(test)]
