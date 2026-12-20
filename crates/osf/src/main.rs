@@ -1705,6 +1705,7 @@ fn pr_doctor_run_cmd(args: &PrDoctorRunArgs) -> ExitCode {
         builder: &builder,
         identity: &pr_doctor::run::GhTokenIdentity,
         worktree_ops: &pr_doctor::run::GitWorktree,
+        check: &pr_doctor::run::OsfVerify,
         builder_token: token.as_deref(),
     };
     let report = match pr_doctor::run::run(&request, &clients) {

@@ -90,14 +90,10 @@ fn the_run_job_uses_the_stable_inputs_and_the_head_worktree() {
         run.contains("--max-rounds \"${{ inputs.max-passes == null && 3 || inputs.max-passes }}\""),
         "{run}"
     );
-    assert!(
-        run.contains("--worktree \"${{ github.workspace }}/pr\""),
-        "{run}"
-    );
-    assert!(
-        run.contains("--config-root \"${{ github.workspace }}/base\""),
-        "{run}"
-    );
+    assert!(run.contains("--worktree /pr"), "{run}");
+    assert!(run.contains("--config-root /base"), "{run}");
+    assert!(run.contains("docker run --rm"), "{run}");
+    assert!(run.contains("${{ inputs.devcontainer-image }}"), "{run}");
     assert!(run.contains("repository: ${{ matrix.head_repo }}"), "{run}");
     assert!(run.contains("ref: ${{ matrix.head_sha }}"), "{run}");
     assert!(run.contains("persist-credentials: false"), "{run}");

@@ -43,6 +43,11 @@ on:
         type: string
         required: false
         default: '"ubuntu-latest"'
+      devcontainer-image:
+        description: The pinned devcontainer image that runs the builder and the adopter's pre-push checks.
+        type: string
+        required: false
+        default: ghcr.io/open-software-factory/devcontainer@sha256:bb1d03e038d6c6290d9ab3cd5f82fe44276938cde4ddd3137bc56b01405ebd68
     secrets:
       OSF_BUILDER_APP_PRIVATE_KEY:
         description: The private key of the builder app. Only the write job reads it.
@@ -399,13 +404,28 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x osf-bin/osf
-          mkdir -p osf-state
-          ./osf-bin/osf pr doctor run \
-            --repo "${{ github.repository }}" \
-            --pr "$PR_NUMBER" \
-            --max-rounds "${{ inputs.max-passes == null && 3 || inputs.max-passes }}" \
-            --worktree "${{ github.workspace }}/pr" \
-            --config-root "${{ github.workspace }}/base"
+          mkdir -p osf-state osf-home
+          chmod -R a+rwX osf-state osf-home
+          printf '[safe]\n\tdirectory = /pr\n\tdirectory = /base\n' > osf-home/.gitconfig
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "${{ github.workspace }}/osf-bin:/osf-bin:ro" \
+            -v "${{ github.workspace }}/base:/base:ro" \
+            -v "${{ github.workspace }}/pr:/pr" \
+            -v "${{ github.workspace }}/osf-state:/osf-state" \
+            -v "${{ github.workspace }}/osf-home:/osf-home" \
+            -w /pr \
+            -e HOME=/osf-home \
+            -e OSF_STATE_DIR=/osf-state \
+            -e GH_TOKEN -e OSF_BUILDER_TOKEN -e OSF_BUILDER_IDENTITY -e PR_NUMBER \
+            -e DEEPSEEK_API_KEY -e CODEX_API_KEY -e OPENCODE_API_KEY -e CLAUDE_CODE_OAUTH_TOKEN \
+            "${{ inputs.devcontainer-image }}" \
+            /osf-bin/osf pr doctor run \
+              --repo "${{ github.repository }}" \
+              --pr "$PR_NUMBER" \
+              --max-rounds "${{ inputs.max-passes == null && 3 || inputs.max-passes }}" \
+              --worktree /pr \
+              --config-root /base
 
   sweep:
     name: pr doctor conflict sweep

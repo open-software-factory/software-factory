@@ -343,38 +343,6 @@ pub fn head_message(dir: &Path) -> Result<String, GitError> {
     run_text(dir, &["log", "-1", "--format=%B", "HEAD"])
 }
 
-/// Replaces `HEAD`'s message, keeping its author and tree, for adding the
-/// doctor pass trailer before the one push.
-///
-/// # Errors
-/// Returns an error if the temporary message file cannot be written, or git
-/// cannot amend the commit.
-pub fn amend_head_message(dir: &Path, message: &str) -> Result<(), GitError> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let path = std::env::temp_dir() // osf: temp-dir allowed, removed before this returns
-        .join(format!("osf-commit-msg-{}-{nanos}.txt", std::process::id()));
-    std::fs::write(&path, message)
-        .map_err(|e| GitError(format!("cannot write {}: {e}", path.display())))?;
-    let path_text = path.to_string_lossy().into_owned();
-    let result = run(
-        dir,
-        &[
-            "-c",
-            "core.hooksPath=/dev/null",
-            "commit",
-            "--amend",
-            "--quiet",
-            "-F",
-            &path_text,
-        ],
-    );
-    result.map(|_| ())?;
-    let _ = std::fs::remove_file(&path);
-    Ok(())
-}
-
 /// Pushes `refspec` to `remote` in `dir` with `token` passed only as an
 /// `http.extraheader` on this one command, never in the URL, a git config
 /// file, or a file on disk. There is no force option: a non-fast-forward push

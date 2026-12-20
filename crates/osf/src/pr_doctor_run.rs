@@ -204,11 +204,6 @@ pub trait DoctorWorktree {
         base: &str,
         head: &str,
     ) -> Result<Vec<CommitRecord>, String>;
-    /// Replaces the head commit's message, keeping its author and tree.
-    ///
-    /// # Errors
-    /// Returns an error when git cannot amend the commit.
-    fn amend_message(&self, worktree: &Path, message: &str) -> Result<(), String>;
     /// Pushes the worktree's `HEAD` to `branch` on `origin` with `token`,
     /// once, without force.
     ///
@@ -257,10 +252,6 @@ impl DoctorWorktree for GitWorktree {
         Ok(commits)
     }
 
-    fn amend_message(&self, worktree: &Path, message: &str) -> Result<(), String> {
-        git::amend_head_message(worktree, message).map_err(|e| e.to_string())
-    }
-
     fn push(&self, worktree: &Path, branch: &str, token: &str) -> Result<(), String> {
         git::push_with_token(
             worktree,
@@ -283,6 +274,44 @@ pub struct RunRequest<'a> {
     pub expected_builder_login: Option<&'a str>,
 }
 
+/// Runs the adopter's pre-push verification before a push.
+pub trait DoctorCheck {
+    /// Runs the trusted pre-push check for `worktree` against `base`.
+    ///
+    /// # Errors
+    /// Returns the failing check output when the check does not pass.
+    fn run(&self, worktree: &Path, base: &str) -> Result<(), String>;
+}
+
+/// Runs `osf verify --checkpoint pre-push` with the builder token removed.
+pub struct OsfVerify;
+
+impl DoctorCheck for OsfVerify {
+    fn run(&self, worktree: &Path, base: &str) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| format!("cannot find osf: {e}"))?;
+        let output = Command::new(exe)
+            .current_dir(worktree)
+            .args(["verify", "--checkpoint", "pre-push", "--base", base])
+            .env_remove("OSF_BUILDER_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .output()
+            .map_err(|e| format!("cannot run osf verify: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = stderr
+            .lines()
+            .rev()
+            .chain(stdout.lines().rev())
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("osf verify failed");
+        Err(detail.trim().to_string())
+    }
+}
+
 /// The clients and token one `run` invocation uses.
 pub struct RunClients<'a> {
     pub gh: &'a dyn GhClient,
@@ -290,6 +319,7 @@ pub struct RunClients<'a> {
     pub builder: &'a dyn Builder,
     pub identity: &'a dyn TokenIdentity,
     pub worktree_ops: &'a dyn DoctorWorktree,
+    pub check: &'a dyn DoctorCheck,
     pub builder_token: Option<&'a str>,
 }
 
@@ -930,7 +960,7 @@ pub fn run(req: &RunRequest<'_>, clients: &RunClients<'_>) -> Result<RunReport, 
             );
         }
     };
-    let mut new_head = match clients.worktree_ops.head_sha(req.worktree) {
+    let new_head = match clients.worktree_ops.head_sha(req.worktree) {
         Ok(head) => head,
         Err(reason) => {
             return builder_outcome(
@@ -1051,51 +1081,35 @@ pub fn run(req: &RunRequest<'_>, clients: &RunClients<'_>) -> Result<RunReport, 
         }
     };
     let marker_line = format!("{DOCTOR_PASS_TRAILER} {next_round}");
-    let has_marker = head_message.lines().any(|line| line.trim() == marker_line);
-    if !has_marker {
-        let mut message: String = head_message
-            .lines()
-            .filter(|line| !line.trim_start().starts_with(DOCTOR_PASS_TRAILER))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !message.ends_with('\n') {
-            message.push('\n');
-        }
-        message.push_str(&marker_line);
-        message.push('\n');
-        if let Err(reason) = clients.worktree_ops.amend_message(req.worktree, &message) {
-            return builder_outcome(
-                req,
-                next_round,
-                blockers,
-                "could not add the doctor pass marker".to_string(),
-                reason,
-                DoctorRunOutcome::Failed,
-                Some(name),
-                model,
-                &result,
-                None,
-                false,
-            );
-        }
-        match clients.worktree_ops.head_sha(req.worktree) {
-            Ok(head) => new_head = head,
-            Err(reason) => {
-                return builder_outcome(
-                    req,
-                    next_round,
-                    blockers,
-                    "could not read the commit after adding the marker".to_string(),
-                    reason,
-                    DoctorRunOutcome::Failed,
-                    Some(name),
-                    model,
-                    &result,
-                    None,
-                    false,
-                );
-            }
-        }
+    if !head_message.lines().any(|line| line.trim() == marker_line) {
+        return builder_outcome(
+            req,
+            next_round,
+            blockers,
+            "rejected the builder commits before push".to_string(),
+            format!("the head commit has no {marker_line} trailer"),
+            DoctorRunOutcome::Failed,
+            Some(name),
+            model,
+            &result,
+            None,
+            false,
+        );
+    }
+    if let Err(reason) = clients.check.run(req.worktree, &reads.pull_request.base) {
+        return builder_outcome(
+            req,
+            next_round,
+            blockers,
+            "pre-push checks failed".to_string(),
+            format!("pre-push checks failed: {reason}"),
+            DoctorRunOutcome::Failed,
+            Some(name),
+            model,
+            &result,
+            None,
+            false,
+        );
     }
     if let Err(reason) = clients
         .worktree_ops
@@ -1340,18 +1354,19 @@ mod tests {
         ) -> Result<Vec<CommitRecord>, String> {
             Ok(self.state.lock().expect("lock").commits.clone())
         }
-        fn amend_message(&self, _worktree: &Path, message: &str) -> Result<(), String> {
-            let mut state = self.state.lock().expect("lock");
-            state.message = message.to_string();
-            state.head = "amended-head".to_string();
-            Ok(())
-        }
         fn push(&self, _worktree: &Path, branch: &str, token: &str) -> Result<(), String> {
             let mut state = self.state.lock().expect("lock");
             state.pushes.push((branch.to_string(), token.to_string()));
             if state.pushes_fail {
                 return Err("the remote refused the push".to_string());
             }
+            Ok(())
+        }
+    }
+
+    struct FakeCheck;
+    impl DoctorCheck for FakeCheck {
+        fn run(&self, _worktree: &Path, _base: &str) -> Result<(), String> {
             Ok(())
         }
     }
@@ -1408,12 +1423,19 @@ mod tests {
                 .or_else(|| state.configured_email.clone())
                 .unwrap_or_default();
             let hash = format!("commit-{}", state.commits.len() + 1);
+            let mut message = self.message.clone();
+            if !message
+                .lines()
+                .any(|line| line.trim_start().starts_with(DOCTOR_PASS_TRAILER))
+            {
+                let _ = writeln!(message, "{DOCTOR_PASS_TRAILER} {}", request.round);
+            }
             state.commits.push(CommitRecord {
                 hash: hash.clone(),
-                message: self.message.clone(),
+                message: message.clone(),
                 author_email: email,
             });
-            state.message.clone_from(&self.message);
+            state.message.clone_from(&message);
             state.head = hash;
             Ok(BuilderResult {
                 session_id: Some("session-1".to_string()),
@@ -1452,6 +1474,7 @@ mod tests {
             builder,
             identity: &identity,
             worktree_ops: worktree,
+            check: &FakeCheck,
             builder_token: token,
         };
         run(&request, &clients)
@@ -1624,6 +1647,7 @@ mod tests {
             builder: &builder,
             identity: &identity,
             worktree_ops: &worktree,
+            check: &FakeCheck,
             builder_token: Some("token"),
         };
         let report = run(&request, &clients).expect("records");
@@ -1701,6 +1725,7 @@ mod tests {
             builder: &builder,
             identity: &identity,
             worktree_ops: &worktree,
+            check: &FakeCheck,
             builder_token: Some("token"),
         };
         let report = run(&first, &clients).expect("runs");
@@ -1785,8 +1810,74 @@ mod tests {
         assert_eq!(app.email, IDENTITY_EMAIL);
     }
 
+    struct FailingCheck;
+    impl DoctorCheck for FailingCheck {
+        fn run(&self, _worktree: &Path, _base: &str) -> Result<(), String> {
+            Err("the pre-push check reported a failure".to_string())
+        }
+    }
+
     #[test]
-    fn the_real_git_worktree_reads_amends_and_pushes_once() {
+    fn a_failed_pre_push_check_stops_before_push() {
+        let dir = TempDir::new("osf-doctor-check-failure");
+        let gh = FakeGh::new("OPEN", false, false);
+        let worktree = FakeWorktree::new();
+        let builder = FakeBuilder::new(&worktree);
+        let identity = FakeIdentity::default();
+        let issues = FakeIssues;
+        let request = req(&dir, 3);
+        let clients = RunClients {
+            gh: &gh,
+            issues: &issues,
+            builder: &builder,
+            identity: &identity,
+            worktree_ops: &worktree,
+            check: &FailingCheck,
+            builder_token: Some("token"),
+        };
+        let report = run(&request, &clients).expect("records");
+        assert_eq!(report.outcome, DoctorRunOutcome::Failed);
+        assert!(
+            report.stop_reason.contains("pre-push checks failed"),
+            "{}",
+            report.stop_reason
+        );
+        assert!(worktree.state.lock().expect("lock").pushes.is_empty());
+    }
+
+    #[test]
+    fn a_missing_doctor_marker_stops_before_push() {
+        let dir = TempDir::new("osf-doctor-marker-missing");
+        let gh = FakeGh::new("OPEN", false, false);
+        let worktree = FakeWorktree::new();
+        let mut builder = FakeBuilder::new(&worktree);
+        builder.message =
+            "Fix\n\nCode-Generator: Example Model <noreply@example.com>\nOSF-Doctor-Pass: 9\n"
+                .to_string();
+        let identity = FakeIdentity::default();
+        let issues = FakeIssues;
+        let request = req(&dir, 3);
+        let clients = RunClients {
+            gh: &gh,
+            issues: &issues,
+            builder: &builder,
+            identity: &identity,
+            worktree_ops: &worktree,
+            check: &FakeCheck,
+            builder_token: Some("token"),
+        };
+        let report = run(&request, &clients).expect("records");
+        assert_eq!(report.outcome, DoctorRunOutcome::Failed);
+        assert!(
+            report.stop_reason.contains("no OSF-Doctor-Pass: 1 trailer"),
+            "{}",
+            report.stop_reason
+        );
+        assert!(worktree.state.lock().expect("lock").pushes.is_empty());
+    }
+
+    #[test]
+    fn the_real_git_worktree_reads_and_pushes_once() {
         let root = TempDir::new("osf-doctor-git-worktree");
         let remote = TempDir::new("osf-doctor-git-remote");
         crate::scratch_git::init(&root);
@@ -1833,17 +1924,8 @@ mod tests {
             commits.first().expect("one commit").author_email,
             IDENTITY_EMAIL
         );
-        let mut message = ops.head_message(&root).expect("message");
-        message.push_str("\nOSF-Doctor-Pass: 1\n");
-        ops.amend_message(&root, &message).expect("amends");
-        let amended = ops.head_sha(&root).expect("head after amend");
-        assert_ne!(amended, new);
-        assert!(ops
-            .head_message(&root)
-            .expect("amended message")
-            .contains("OSF-Doctor-Pass: 1"));
         ops.push(&root, "feat", "token").expect("pushes");
         let remote_head = crate::scratch_git::ok(&remote, &["rev-parse", "refs/heads/feat"]);
-        assert_eq!(remote_head.trim(), amended);
+        assert_eq!(remote_head.trim(), new);
     }
 }

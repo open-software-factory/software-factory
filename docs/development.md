@@ -1186,9 +1186,10 @@ permissions only. The write job alone reads `OSF_BUILDER_APP_PRIVATE_KEY` and
 `OSF_BUILDER_PROVIDER_CREDENTIAL`, mints the builder token, and holds the
 builder app id (the builder-app-id input, or the `OSF_BUILDER_APP_ID`
 repository variable for osf's own direct triggers). The pass cap comes from
-the max-passes input. The runner comes from the runs-on input. The builder
-process receives neither the app private key nor the code-host token. A live
-run with a real builder has not been verified in this repository's tests.
+the max-passes input. The runner comes from the runs-on input. The repair round runs inside the
+devcontainer image from the devcontainer-image input. The builder process
+receives neither the app private key nor the code-host token. A live run with
+a real builder has not been verified in this repository's tests.
 
 Adopters copy `pr-doctor.yml` and pin the factory SHA by hand. osf has no adopt
 or sync command yet. Re-running adoption therefore does not update the workflow
