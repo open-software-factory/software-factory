@@ -306,15 +306,33 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Replaces the head configuration with the base configuration in a check worktree.
+fn copy_base_config(config_root: &Path, worktree: &Path) -> Result<(), String> {
+    if !config_root.join("osf.toml").is_file() {
+        return Err(format!(
+            "the base configuration has no osf.toml: {}",
+            config_root.display()
+        ));
+    }
+    for name in ["osf.toml", ".osf", ".moon", "moon.yml"] {
+        let src = config_root.join(name);
+        if !src.exists() {
+            continue;
+        }
+        let dst = worktree.join(name);
+        if dst.is_dir() {
+            let _ = std::fs::remove_dir_all(&dst);
+        } else {
+            let _ = std::fs::remove_file(&dst);
+        }
+        copy_tree(&src, &dst).map_err(|error| format!("cannot copy the base {name}: {error}"))?;
+    }
+    Ok(())
+}
+
 impl DoctorCheck for OsfVerify {
     fn run(&self, worktree: &Path, base: &str) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find osf: {e}"))?;
-        if !self.config_root.join("osf.toml").is_file() {
-            return Err(format!(
-                "the base configuration has no osf.toml: {}",
-                self.config_root.display()
-            ));
-        }
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -2002,5 +2020,61 @@ mod tests {
         ops.push(&root, "feat", "token").expect("pushes");
         let remote_head = crate::scratch_git::ok(&remote, &["rev-parse", "refs/heads/feat"]);
         assert_eq!(remote_head.trim(), new);
+    }
+
+    #[test]
+    fn the_base_config_overwrites_the_head_configuration() {
+        let root = std::env::temp_dir() // osf: temp-dir allowed, removed after this test
+            .join(format!(
+                "osf-doctor-config-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            ));
+        let base = root.join("base");
+        let head = root.join("head");
+        std::fs::create_dir_all(base.join(".osf")).unwrap();
+        std::fs::create_dir_all(head.join(".osf")).unwrap();
+        std::fs::write(base.join("osf.toml"), "base").unwrap();
+        std::fs::write(base.join(".osf/moon.yml"), "base").unwrap();
+        std::fs::write(base.join("moon.yml"), "base").unwrap();
+        std::fs::write(head.join("osf.toml"), "head").unwrap();
+        std::fs::write(head.join(".osf/moon.yml"), "head").unwrap();
+        std::fs::write(head.join("moon.yml"), "head").unwrap();
+        std::fs::write(head.join(".osf/extra"), "head").unwrap();
+        copy_base_config(&base, &head).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(head.join("osf.toml")).unwrap(),
+            "base"
+        );
+        assert_eq!(
+            std::fs::read_to_string(head.join(".osf/moon.yml")).unwrap(),
+            "base"
+        );
+        assert_eq!(
+            std::fs::read_to_string(head.join("moon.yml")).unwrap(),
+            "base"
+        );
+        assert!(!head.join(".osf/extra").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_missing_base_osf_toml_is_an_error() {
+        let root = std::env::temp_dir() // osf: temp-dir allowed, removed after this test
+            .join(format!(
+                "osf-doctor-config-missing-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            ));
+        let base = root.join("base");
+        let head = root.join("head");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&head).unwrap();
+        assert!(copy_base_config(&base, &head).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
