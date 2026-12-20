@@ -350,6 +350,58 @@ pub fn head_message(dir: &Path) -> Result<String, GitError> {
     run_text(dir, &["log", "-1", "--format=%B", "HEAD"])
 }
 
+/// Creates a detached worktree at `path` from `HEAD`.
+///
+/// # Errors
+/// Returns an error if git cannot create the worktree.
+pub fn worktree_add(dir: &Path, path: &Path) -> Result<(), GitError> {
+    run(
+        dir,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            path.to_string_lossy().as_ref(),
+            "HEAD",
+        ],
+    )
+    .map(|_| ())
+}
+
+/// Removes a linked worktree at `path`.
+///
+/// # Errors
+/// Returns an error if git cannot remove the worktree.
+pub fn worktree_remove(dir: &Path, path: &Path) -> Result<(), GitError> {
+    run(
+        dir,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            path.to_string_lossy().as_ref(),
+        ],
+    )
+    .map(|_| ())
+}
+
+/// Fetches `refspec` from `remote` into `FETCH_HEAD`.
+///
+/// # Errors
+/// Returns an error if git cannot fetch.
+pub fn fetch_ref(dir: &Path, remote: &Path, refspec: &str) -> Result<(), GitError> {
+    run(
+        dir,
+        &[
+            "fetch",
+            "--no-tags",
+            remote.to_string_lossy().as_ref(),
+            refspec,
+        ],
+    )
+    .map(|_| ())
+}
+
 /// Pushes `refspec` to `remote` in `dir` with `token` passed only as an
 /// `http.extraheader` on this one command, never in the URL, a git config
 /// file, or a file on disk. There is no force option: a non-fast-forward push

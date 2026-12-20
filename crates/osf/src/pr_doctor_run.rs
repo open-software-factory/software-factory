@@ -320,16 +320,18 @@ fn copy_base_config(config_root: &Path, worktree: &Path) -> Result<(), String> {
     }
     for name in ["osf.toml", ".osf", ".moon", "moon.yml"] {
         let src = config_root.join(name);
-        if !src.exists() {
-            continue;
-        }
         let dst = worktree.join(name);
         if dst.is_dir() {
-            let _ = std::fs::remove_dir_all(&dst);
-        } else {
-            let _ = std::fs::remove_file(&dst);
+            std::fs::remove_dir_all(&dst)
+                .map_err(|error| format!("cannot clear the head {name}: {error}"))?;
+        } else if dst.exists() {
+            std::fs::remove_file(&dst)
+                .map_err(|error| format!("cannot clear the head {name}: {error}"))?;
         }
-        copy_tree(&src, &dst).map_err(|error| format!("cannot copy the base {name}: {error}"))?;
+        if src.exists() {
+            copy_tree(&src, &dst)
+                .map_err(|error| format!("cannot copy the base {name}: {error}"))?;
+        }
     }
     Ok(())
 }
@@ -345,58 +347,17 @@ impl DoctorCheck for OsfVerify {
             .map_or(0, |d| d.as_nanos());
         let temp = std::env::temp_dir() // osf: temp-dir allowed, removed after this check
             .join(format!("osf-doctor-check-{}-{nanos}", std::process::id()));
-        let add = Command::new("git")
-            .current_dir(worktree)
-            .args([
-                "worktree",
-                "add",
-                "--detach",
-                temp.to_string_lossy().as_ref(),
-                "HEAD",
-            ])
-            .status()
+        crate::git::worktree_add(worktree, &temp)
             .map_err(|e| format!("cannot create the check worktree: {e}"))?;
-        if !add.success() {
-            return Err("cannot create the check worktree".to_string());
-        }
         if let Err(error) = copy_base_config(&self.config_root, &temp) {
-            let _ = Command::new("git")
-                .current_dir(worktree)
-                .args([
-                    "worktree",
-                    "remove",
-                    "--force",
-                    temp.to_string_lossy().as_ref(),
-                ])
-                .output();
+            let _ = crate::git::worktree_remove(worktree, &temp);
             let _ = std::fs::remove_dir_all(&temp);
             return Err(error);
         }
-        let fetched = Command::new("git")
-            .current_dir(&temp)
-            .args([
-                "fetch",
-                "--no-tags",
-                self.config_root.to_string_lossy().as_ref(),
-                "HEAD",
-            ])
-            .output()
-            .map_err(|e| format!("cannot fetch the base ref: {e}"))?;
-        if !fetched.status.success() {
-            let _ = Command::new("git")
-                .current_dir(worktree)
-                .args([
-                    "worktree",
-                    "remove",
-                    "--force",
-                    temp.to_string_lossy().as_ref(),
-                ])
-                .output();
+        if let Err(error) = crate::git::fetch_ref(&temp, &self.config_root, "HEAD") {
+            let _ = crate::git::worktree_remove(worktree, &temp);
             let _ = std::fs::remove_dir_all(&temp);
-            return Err(format!(
-                "cannot fetch the base ref: {}",
-                String::from_utf8_lossy(&fetched.stderr).trim()
-            ));
+            return Err(format!("cannot fetch the base ref: {error}"));
         }
         let _ = std::fs::create_dir_all(temp.join(".osf/out"));
         let output = Command::new(exe)
@@ -407,15 +368,7 @@ impl DoctorCheck for OsfVerify {
             .env_remove("GITHUB_TOKEN")
             .output()
             .map_err(|e| format!("cannot run osf verify: {e}"))?;
-        let _ = Command::new("git")
-            .current_dir(worktree)
-            .args([
-                "worktree",
-                "remove",
-                "--force",
-                temp.to_string_lossy().as_ref(),
-            ])
-            .output();
+        let _ = crate::git::worktree_remove(worktree, &temp);
         let _ = std::fs::remove_dir_all(&temp);
         if output.status.success() {
             return Ok(());
@@ -2071,11 +2024,14 @@ mod tests {
         std::fs::write(head.join(".osf/moon.yml"), "head")?;
         std::fs::write(head.join("moon.yml"), "head")?;
         std::fs::write(head.join(".osf/extra"), "head")?;
+        std::fs::create_dir_all(head.join(".moon"))?;
+        std::fs::write(head.join(".moon/moon.yml"), "head")?;
         copy_base_config(&base, &head).map_err(std::io::Error::other)?;
         assert_eq!(std::fs::read_to_string(head.join("osf.toml"))?, "base");
         assert_eq!(std::fs::read_to_string(head.join(".osf/moon.yml"))?, "base");
         assert_eq!(std::fs::read_to_string(head.join("moon.yml"))?, "base");
         assert!(!head.join(".osf/extra").exists());
+        assert!(!head.join(".moon").exists());
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
