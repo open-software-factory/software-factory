@@ -2128,10 +2128,30 @@ mod tests {
         git(&repo, &["config", "user.name", "Test"])?;
         std::fs::write(repo.join("osf.toml"), "base")?;
         git(&repo, &["add", "osf.toml"])?;
-        git(&repo, &["commit", "-q", "-m", "base"])?;
+        git(
+            &repo,
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-q",
+                "-m",
+                "base",
+            ],
+        )?;
         std::fs::write(repo.join("head.txt"), "head")?;
         git(&repo, &["add", "head.txt"])?;
-        git(&repo, &["commit", "-q", "-m", "head"])?;
+        git(
+            &repo,
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-q",
+                "-m",
+                "head",
+            ],
+        )?;
         let status = Command::new("git")
             .current_dir(&root)
             .args([
