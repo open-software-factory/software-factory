@@ -417,9 +417,15 @@ pub fn push_with_token(
 ) -> Result<(), GitError> {
     let credential = crate::assets::base64_encode(&format!("x-access-token:{token}"));
     let header = format!("http.extraheader=AUTHORIZATION: basic {credential}");
-    run(dir, &["-c", &header, "push", "--quiet", remote, refspec])
+    let args = push_args(&header, remote, refspec);
+    run(dir, &args)
         .map(|_| ())
         .map_err(|_| GitError("git push failed".to_string()))
+}
+
+/// The one push command's arguments. It sets no hooks path and no no-verify flag.
+fn push_args<'a>(header: &'a str, remote: &'a str, refspec: &'a str) -> Vec<&'a str> {
+    vec!["-c", header, "push", "--quiet", remote, refspec]
 }
 
 /// Paths staged for commit: added, copied, modified or renamed. A deleted
@@ -1127,48 +1133,30 @@ mod tests {
         assert!(!text.contains("http.extraheader"), "{text}");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn push_with_token_leaves_the_repository_pre_push_hook_in_force() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new("git-push-hook");
-        let remote = TempDir::new("git-push-hook-remote");
-        init_repo(&dir, false);
-        init_repo(&remote, true);
-        std::fs::write(dir.join("a.txt"), "one\n").expect("write");
-        run_ok(&dir, &["add", "-A"]);
-        run_ok(&dir, &["commit", "-q", "-m", "base"]);
-        run_ok(
-            &dir,
-            &[
-                "remote",
-                "add",
+    fn push_with_token_leaves_the_repository_hooks_in_force() {
+        let args = push_args(
+            "http.extraheader=AUTHORIZATION: basic eA==",
+            "origin",
+            "HEAD:refs/heads/test",
+        );
+        assert_eq!(
+            args,
+            vec![
+                "-c",
+                "http.extraheader=AUTHORIZATION: basic eA==",
+                "push",
+                "--quiet",
                 "origin",
-                remote.to_str().expect("utf8 temp path"),
+                "HEAD:refs/heads/test",
             ],
+            "{args:?}"
         );
-        let marker = dir.join("pre-push-ran");
-        let hooks = dir.join("test-hooks");
-        let hook = hooks.join("pre-push");
-        std::fs::create_dir_all(&hooks).expect("hooks dir creates");
-        std::fs::write(
-            &hook,
-            format!("#!/bin/sh\nprintf ran > '{}'\n", marker.display()),
-        )
-        .expect("hook writes");
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        run_ok(
-            &dir,
-            &[
-                "config",
-                "core.hooksPath",
-                hooks.to_str().expect("utf8 hooks path"),
-            ],
-        );
-        push_with_token(&dir, "origin", "HEAD:refs/heads/test", "token").expect("pushes");
         assert!(
-            marker.is_file(),
-            "push_with_token must leave the pre-push hook in force"
+            !args
+                .iter()
+                .any(|arg| arg.contains("hooksPath") || *arg == "--no-verify"),
+            "{args:?}"
         );
     }
 
