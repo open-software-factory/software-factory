@@ -1148,14 +1148,23 @@ mod tests {
             ],
         );
         let marker = dir.join("pre-push-ran");
-        let hook = dir.join(".git").join("hooks").join("pre-push");
-        std::fs::create_dir_all(hook.parent().expect("hook parent")).expect("hooks dir creates");
+        let hooks = dir.join("test-hooks");
+        let hook = hooks.join("pre-push");
+        std::fs::create_dir_all(&hooks).expect("hooks dir creates");
         std::fs::write(
             &hook,
             format!("#!/bin/sh\nprintf ran > '{}'\n", marker.display()),
         )
         .expect("hook writes");
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        run_ok(
+            &dir,
+            &[
+                "config",
+                "core.hooksPath",
+                hooks.to_str().expect("utf8 hooks path"),
+            ],
+        );
         push_with_token(&dir, "origin", "HEAD:refs/heads/test", "token").expect("pushes");
         assert!(
             marker.is_file(),
