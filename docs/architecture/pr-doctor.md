@@ -78,7 +78,7 @@ The review check and PR Doctor are separate reusable workflows, and a caller may
 
 The review check stays advisory and read-only. It posts a check run and a review. PR Doctor owns the write path: the builder token, the branch push, the journal, and the stop decisions.
 
-The build, trigger, plan and sweep jobs use the repository token and read permissions, never mint the builder app token and never write. The run job is the only job that reads `OSF_BUILDER_APP_PRIVATE_KEY`, mints a short-lived builder app token with contents write, reads the provider credential secret and passes `--max-rounds` from the max-passes input. The plan job still declares the inputs and does not use the builder app id or pass cap. The builder process receives neither the app private key nor the code-host token.
+The build, trigger, plan and sweep jobs use the repository token and read permissions, never mint the builder app token and never write. The run job is the only job that reads `OSF_BUILDER_APP_PRIVATE_KEY`, mints a short-lived builder app token with contents write, reads the provider credential secret and passes `--max-rounds` from the max-passes input. For osf's own direct triggers, the run job also falls back to the repository's existing `BUILDER_APP_PRIVATE_KEY` and `OSF_REVIEW_DEEPSEEK_API_KEY` secret names when the contract names are unset. The plan job still declares the inputs and does not use the builder app id or pass cap. The builder process receives neither the app private key nor the code-host token.
 
 A composite action for common setup is allowed later. The workflow boundary stays even then, because the review check must never share a token with the doctor.
 
@@ -87,7 +87,7 @@ A composite action for common setup is allowed later. The workflow boundary stay
 | Trigger | Filter | What it does |
 |---|---|---|
 | pull_request_target | opened, synchronize, reopened, ready_for_review, edited | Plans the pull request. Drafts, closed pull requests and merge-queue entries stop in the plan. |
-| workflow_run | the review workflow and the CI workflow complete | Plans on failure and selects a repair run on failure unless the actor is an app bot or the head commit is at the pass cap. On success it does nothing yet; stopping a waiting round is a follow-up. |
+| workflow_run | the review workflow and the CI workflow complete | Plans on failure and selects a repair run on failure unless the head commit is at the pass cap. On success it does nothing yet; stopping a waiting round is a follow-up. |
 | push | the base branches, main first | Enumerates open pull requests with mergeable CONFLICTING, then plans each one. The code host has no conflict event. |
 | schedule | a fixed interval, every six hours in the first version | Sweeps for missed conflicts and stuck rounds: plans conflicts, and runs a repair round for open pull requests that conflict or carry a doctor pass marker below the cap. |
 | workflow_dispatch | a person names a pull request | Plans that pull request, and runs one repair round for it on demand. |
@@ -102,7 +102,7 @@ A workflow_run trigger reads the workflow file from the default branch. A pull r
 | Draft and closed skip | A draft stops with a reason. A closed or merged pull request stops with its state. The plan never repairs either. |
 | Merge queue skip | A pull request in the merge queue stops before any repair. |
 | Fork skip | The plan is read-only and may run on a fork. Run skips a fork. The allow-forks input is not implemented yet. |
-| Self-trigger marker | Every doctor head commit carries the trailer OSF-Doctor-Pass: N; run requires it and stops without pushing when it is missing. The trigger job skips a workflow_run whose actor is an app bot and a head commit whose doctor pass is at or above the pass cap. |
+| Self-trigger marker | Every doctor head commit carries the trailer OSF-Doctor-Pass: N; run requires it and stops without pushing when it is missing. The trigger job skips a head commit whose doctor pass is at or above the pass cap, including a doctor-pushed commit, so the pass cap bounds the repeat rounds. |
 | Pass cap | The max-passes input is passed as --max-rounds and bounds the cumulative rounds. The default is three. A round that changes nothing does not count as progress and stops without a push. |
 | Token and cost cap | Run records any cost the builder reports in the journal. Enforcing a configured cap is not implemented yet. The plan spends no model tokens. |
 | No-progress stop | A builder that makes no commit stops the round without a push; a failed push is not retried. Comparing the same blockers across rounds is not implemented yet. |

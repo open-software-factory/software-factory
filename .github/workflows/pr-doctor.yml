@@ -55,6 +55,12 @@ on:
       OSF_BUILDER_PROVIDER_CREDENTIAL:
         description: The configured builder agent's provider credential, exposed only to the write job under the credential variable names in crates/osf/src/agents.rs.
         required: false
+      BUILDER_APP_PRIVATE_KEY:
+        description: Legacy alias for the builder app private key used by osf's own direct triggers when OSF_BUILDER_APP_PRIVATE_KEY is unset.
+        required: false
+      OSF_REVIEW_DEEPSEEK_API_KEY:
+        description: Legacy provider credential used by osf's own direct triggers when OSF_BUILDER_PROVIDER_CREDENTIAL is unset.
+        required: false
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_run:
@@ -181,16 +187,15 @@ jobs:
             api.github.com:443
 
       # This read-only job chooses the pull requests the write job may repair.
-      # It skips a workflow_run whose actor is an app bot, a head commit that
-      # already carries a doctor pass at the pass cap, drafts, closed and fork
-      # pull requests, and on a schedule a pull request with neither a conflict
-      # nor a doctor pass marker. It never mints a token and never writes.
+      # It skips a head commit that already carries a doctor pass at the pass
+      # cap, drafts, closed and fork pull requests, and on a schedule a pull
+      # request with neither a conflict nor a doctor pass marker. It never mints
+      # a token and never writes.
       - name: Select the pull requests to repair
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          WORKFLOW_RUN_ACTOR: ${{ github.event.workflow_run.actor.login }}
           WORKFLOW_RUN_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
           DISPATCH_PR: ${{ github.event.inputs.pr }}
           MAX_PASSES: ${{ inputs.max-passes == null && 3 || inputs.max-passes }}
@@ -199,56 +204,52 @@ jobs:
           repo="${{ github.repository }}"
           items="[]"
           scheduled=0
-          if [ "$EVENT_NAME" = "workflow_run" ] && [[ "$WORKFLOW_RUN_ACTOR" == *"[bot]" ]]; then
-            echo "pr-doctor: skipping a workflow_run triggered by the app actor $WORKFLOW_RUN_ACTOR" >&2
-          else
-            add_pr() {
-              local pr="$1"
-              local info head_sha state draft fork mergeable pass
-              info=$(gh api "repos/$repo/pulls/$pr" --jq '{pr: .number, head_sha: .head.sha, head_ref: .head.ref, head_repo: .head.repo.full_name, base_sha: .base.sha, fork: (.head.repo.full_name != .base.repo.full_name), state: .state, draft: .draft, mergeable: .mergeable}')
-              mergeable=$(gh pr view "$pr" --repo "$repo" --json mergeable --jq .mergeable)
-              head_sha=$(printf '%s' "$info" | jq -r '.head_sha')
-              state=$(printf '%s' "$info" | jq -r '.state')
-              draft=$(printf '%s' "$info" | jq -r '.draft')
-              fork=$(printf '%s' "$info" | jq -r '.fork')
-              if [ "$state" != "open" ] || [ "$draft" = "true" ] || [ "$fork" = "true" ]; then
-                echo "pr-doctor: skipping pull request $pr: state=$state draft=$draft fork=$fork" >&2
-                return
-              fi
-              pass=$(gh api "repos/$repo/contents/pass?ref=osf-doctor-$pr" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
-              if [ -z "$pass" ]; then
-                message=$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.message')
-                pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
-              fi
-              if [ -n "$pass" ] && [ "$pass" -ge "$MAX_PASSES" ]; then
-                echo "pr-doctor: skipping pull request $pr: head commit records doctor pass $pass, at the pass cap $MAX_PASSES" >&2
-                return
-              fi
-              if [ "$scheduled" = "1" ] && [ "$mergeable" != "CONFLICTING" ] && [ -z "$pass" ]; then
-                return
-              fi
-              items=$(jq -c --argjson item "$info" '. + [$item]' <<<"$items")
-            }
-            case "$EVENT_NAME" in
-              workflow_run)
-                if [ -n "$WORKFLOW_RUN_PR" ]; then add_pr "$WORKFLOW_RUN_PR"; fi ;;
-              workflow_dispatch)
-                if [ -n "$DISPATCH_PR" ]; then
-                  if ! [[ "$DISPATCH_PR" =~ ^[0-9]+$ ]]; then
-                    echo "pr-doctor: the dispatch pr must be a number" >&2
-                    exit 1
-                  fi
-                  add_pr "$DISPATCH_PR"
-                fi ;;
-              schedule)
-                scheduled=1
-                while read -r pr; do
-                  [ -n "$pr" ] || continue
-                  add_pr "$pr"
-                done < <(gh pr list --repo "$repo" --state open --limit 200 --json number --jq '.[].number')
-                ;;
-            esac
-          fi
+          add_pr() {
+            local pr="$1"
+            local info head_sha state draft fork mergeable pass
+            info=$(gh api "repos/$repo/pulls/$pr" --jq '{pr: .number, head_sha: .head.sha, head_ref: .head.ref, head_repo: .head.repo.full_name, base_sha: .base.sha, fork: (.head.repo.full_name != .base.repo.full_name), state: .state, draft: .draft, mergeable: .mergeable}')
+            mergeable=$(gh pr view "$pr" --repo "$repo" --json mergeable --jq .mergeable)
+            head_sha=$(printf '%s' "$info" | jq -r '.head_sha')
+            state=$(printf '%s' "$info" | jq -r '.state')
+            draft=$(printf '%s' "$info" | jq -r '.draft')
+            fork=$(printf '%s' "$info" | jq -r '.fork')
+            if [ "$state" != "open" ] || [ "$draft" = "true" ] || [ "$fork" = "true" ]; then
+              echo "pr-doctor: skipping pull request $pr: state=$state draft=$draft fork=$fork" >&2
+              return
+            fi
+            pass=$(gh api "repos/$repo/contents/pass?ref=osf-doctor-$pr" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
+            if [ -z "$pass" ]; then
+              message=$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.message')
+              pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
+            fi
+            if [ -n "$pass" ] && [ "$pass" -ge "$MAX_PASSES" ]; then
+              echo "pr-doctor: skipping pull request $pr: head commit records doctor pass $pass, at the pass cap $MAX_PASSES" >&2
+              return
+            fi
+            if [ "$scheduled" = "1" ] && [ "$mergeable" != "CONFLICTING" ] && [ -z "$pass" ]; then
+              return
+            fi
+            items=$(jq -c --argjson item "$info" '. + [$item]' <<<"$items")
+          }
+          case "$EVENT_NAME" in
+            workflow_run)
+              if [ -n "$WORKFLOW_RUN_PR" ]; then add_pr "$WORKFLOW_RUN_PR"; fi ;;
+            workflow_dispatch)
+              if [ -n "$DISPATCH_PR" ]; then
+                if ! [[ "$DISPATCH_PR" =~ ^[0-9]+$ ]]; then
+                  echo "pr-doctor: the dispatch pr must be a number" >&2
+                  exit 1
+                fi
+                add_pr "$DISPATCH_PR"
+              fi ;;
+            schedule)
+              scheduled=1
+              while read -r pr; do
+                [ -n "$pr" ] || continue
+                add_pr "$pr"
+              done < <(gh pr list --repo "$repo" --state open --limit 200 --json number --jq '.[].number')
+              ;;
+          esac
           matrix=$(jq -cn --argjson include "$items" '{include: $include}')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           if [ "$items" = "[]" ]; then
@@ -385,7 +386,7 @@ jobs:
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           app-id: ${{ inputs.builder-app-id || vars.OSF_BUILDER_APP_ID }}
-          private-key: ${{ secrets.OSF_BUILDER_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.OSF_BUILDER_APP_PRIVATE_KEY || secrets.BUILDER_APP_PRIVATE_KEY }}
           permission-contents: write
 
       # One repair round. The command checks the plan, runs the configured
@@ -407,10 +408,10 @@ jobs:
           # builder agent's own credential variable name from
           # crates/osf/src/agents.rs. osf passes only the selected builder's
           # listed variable to the builder process.
-          DEEPSEEK_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
-          CODEX_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
-          OPENCODE_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
+          DEEPSEEK_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL || secrets.OSF_REVIEW_DEEPSEEK_API_KEY }}
+          CODEX_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL || secrets.OSF_REVIEW_DEEPSEEK_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL || secrets.OSF_REVIEW_DEEPSEEK_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL || secrets.OSF_REVIEW_DEEPSEEK_API_KEY }}
         run: |
           set -euo pipefail
           chmod +x osf-bin/osf

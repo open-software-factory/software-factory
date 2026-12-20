@@ -49,7 +49,15 @@ fn only_the_run_job_mints_the_builder_token_and_holds_the_secret() {
         "{run}"
     );
     assert!(
-        run.contains("private-key: ${{ secrets.OSF_BUILDER_APP_PRIVATE_KEY }}"),
+        run.contains(
+            "private-key: ${{ secrets.OSF_BUILDER_APP_PRIVATE_KEY || secrets.BUILDER_APP_PRIVATE_KEY }}"
+        ),
+        "{run}"
+    );
+    assert!(
+        run.contains(
+            "DEEPSEEK_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL || secrets.OSF_REVIEW_DEEPSEEK_API_KEY }}"
+        ),
         "{run}"
     );
     assert!(run.contains("permission-contents: write"), "{run}");
@@ -68,14 +76,15 @@ fn only_the_run_job_mints_the_builder_token_and_holds_the_secret() {
 }
 
 #[test]
-fn the_trigger_job_has_the_self_trigger_marker_and_actor_skip() {
+fn the_trigger_job_has_the_self_trigger_marker_and_pass_cap() {
     let text = workflow_text();
     let trigger = job_body(&text, "trigger");
     assert!(
         trigger.contains("contents/pass?ref=osf-doctor-$pr"),
         "{trigger}"
     );
-    assert!(trigger.contains("\"[bot]\""), "{trigger}");
+    assert!(!trigger.contains("WORKFLOW_RUN_ACTOR"), "{trigger}");
+    assert!(!trigger.contains("\"[bot]\""), "{trigger}");
     assert!(trigger.contains("workflow_run"), "{trigger}");
     assert!(trigger.contains("schedule"), "{trigger}");
     assert!(trigger.contains("workflow_dispatch"), "{trigger}");
