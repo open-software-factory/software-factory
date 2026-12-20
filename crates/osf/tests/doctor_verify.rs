@@ -2,7 +2,6 @@ mod common;
 
 use common::{scratch_git, unique_dir};
 use osf::pr_doctor::run::{DoctorCheck, OsfVerify};
-use std::path::Path;
 
 #[cfg(unix)]
 #[test]
