@@ -448,18 +448,17 @@ jobs:
           pass=$(git -C "${{ github.workspace }}/pr" log -1 --format=%B | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
           if [ -z "$pass" ]; then exit 0; fi
           branch="osf-doctor-$PR_NUMBER"
-          state=$(mktemp -d)
-          git -C "$state" init -q
-          url="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          if git -C "$state" fetch -q --depth 1 "$url" "refs/heads/$branch"; then
-            git -C "$state" checkout -q -B "$branch" FETCH_HEAD
-          else
-            git -C "$state" checkout -q --orphan "$branch"
+          repo="${{ github.repository }}"
+          if ! gh api "repos/$repo/git/ref/heads/$branch" >/dev/null 2>&1; then
+            gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=${{ matrix.head_sha }}" >/dev/null
           fi
-          printf '%s\n' "$pass" > "$state/pass"
-          git -C "$state" add pass
-          git -C "$state" -c user.name="opensoftwarefactory-builder[bot]" -c user.email="4960662+opensoftwarefactory-builder[bot]@users.noreply.github.com" commit -q -m "Record doctor pass $pass"
-          git -C "$state" push -q "$url" "HEAD:refs/heads/$branch"
+          file_sha=$(gh api "repos/$repo/contents/pass?ref=$branch" --jq .sha 2>/dev/null || true)
+          content=$(printf '%s' "$pass" | base64 -w0)
+          if [ -n "$file_sha" ]; then
+            gh api -X PUT "repos/$repo/contents/pass" -f message="Record doctor pass $pass" -f content="$content" -f branch="$branch" -f sha="$file_sha" >/dev/null
+          else
+            gh api -X PUT "repos/$repo/contents/pass" -f message="Record doctor pass $pass" -f content="$content" -f branch="$branch" >/dev/null
+          fi
 
   sweep:
     name: pr doctor conflict sweep

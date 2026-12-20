@@ -365,10 +365,36 @@ impl DoctorCheck for OsfVerify {
             let _ = std::fs::remove_dir_all(&temp);
             return Err(error);
         }
+        let fetched = Command::new("git")
+            .current_dir(&temp)
+            .args([
+                "fetch",
+                "--no-tags",
+                self.config_root.to_string_lossy().as_ref(),
+                base,
+            ])
+            .output()
+            .map_err(|e| format!("cannot fetch the base ref: {e}"))?;
+        if !fetched.status.success() {
+            let _ = Command::new("git")
+                .current_dir(worktree)
+                .args([
+                    "worktree",
+                    "remove",
+                    "--force",
+                    temp.to_string_lossy().as_ref(),
+                ])
+                .output();
+            let _ = std::fs::remove_dir_all(&temp);
+            return Err(format!(
+                "cannot fetch the base ref {base}: {}",
+                String::from_utf8_lossy(&fetched.stderr).trim()
+            ));
+        }
         let _ = std::fs::create_dir_all(temp.join(".osf/out"));
         let output = Command::new(exe)
             .current_dir(&temp)
-            .args(["verify", "--checkpoint", "pre-push", "--base", base])
+            .args(["verify", "--checkpoint", "pre-push", "--base", "FETCH_HEAD"])
             .env_remove("OSF_BUILDER_TOKEN")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")

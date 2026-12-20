@@ -166,7 +166,14 @@ fn run_with_index(
     let stderr = String::from_utf8_lossy(&output.stderr);
     Err(GitError(format!(
         "git {} failed: {}",
-        args.join(" "),
+        args.iter()
+            .map(|arg| if arg.starts_with("http.extraheader=") {
+                "http.extraheader=<redacted>"
+            } else {
+                arg
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
         stderr.trim()
     )))
 }
