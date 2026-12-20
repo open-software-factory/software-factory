@@ -1632,6 +1632,37 @@ fn pr_doctor_plan_cmd(args: &PrDoctorPlanArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn print_json_rows<T: serde::Serialize>(prefix: &str, rows: &[T]) -> ExitCode {
+    match serde_json::to_string(rows) {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{prefix}: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn print_table(table: &[Vec<String>]) {
+    let columns = table.first().map_or(0, Vec::len);
+    let mut widths = vec![0; columns];
+    for line in table {
+        for (width, cell) in widths.iter_mut().zip(line) {
+            *width = (*width).max(cell.len());
+        }
+    }
+    for line in table {
+        let cells: Vec<String> = line
+            .iter()
+            .zip(&widths)
+            .map(|(cell, width)| format!("{cell:<width$}"))
+            .collect();
+        println!("{}", cells.join("  ").trim_end());
+    }
+}
+
 /// One job's row in `osf jobs list`.
 #[derive(serde::Serialize)]
 struct JobRow {
@@ -1670,14 +1701,7 @@ fn jobs_list_cmd(args: &JobsListArgs) -> ExitCode {
         })
         .collect();
     if args.json {
-        match serde_json::to_string(&rows) {
-            Ok(text) => println!("{text}"),
-            Err(e) => {
-                eprintln!("osf jobs list: {e}");
-                return ExitCode::from(2);
-            }
-        }
-        return ExitCode::SUCCESS;
+        return print_json_rows("osf jobs list", &rows);
     }
     let mut table: Vec<Vec<String>> = vec![["job", "entry point", "proven agents"]
         .iter()
@@ -1704,20 +1728,7 @@ fn jobs_list_cmd(args: &JobsListArgs) -> ExitCode {
         };
         table.push(vec![row.name.to_string(), entry, proven]);
     }
-    let mut widths = vec![0; 3];
-    for line in &table {
-        for (width, cell) in widths.iter_mut().zip(line) {
-            *width = (*width).max(cell.len());
-        }
-    }
-    for line in &table {
-        let cells: Vec<String> = line
-            .iter()
-            .zip(&widths)
-            .map(|(cell, width)| format!("{cell:<width$}"))
-            .collect();
-        println!("{}", cells.join("  ").trim_end());
-    }
+    print_table(&table);
     ExitCode::SUCCESS
 }
 
@@ -1889,14 +1900,7 @@ fn agents_list_cmd(args: &AgentsListArgs) -> ExitCode {
         })
         .collect();
     if args.json {
-        match serde_json::to_string(&rows) {
-            Ok(text) => println!("{text}"),
-            Err(e) => {
-                eprintln!("osf agents list: {e}");
-                return ExitCode::from(2);
-            }
-        }
-        return ExitCode::SUCCESS;
+        return print_json_rows("osf agents list", &rows);
     }
     let yes = |on: bool| if on { "yes" } else { "no" }.to_string();
     let mut table: Vec<Vec<String>> = vec![[
@@ -1922,20 +1926,7 @@ fn agents_list_cmd(args: &AgentsListArgs) -> ExitCode {
             row.hooks.to_string(),
         ]);
     }
-    let mut widths = vec![0; 7];
-    for line in &table {
-        for (width, cell) in widths.iter_mut().zip(line) {
-            *width = (*width).max(cell.len());
-        }
-    }
-    for line in &table {
-        let cells: Vec<String> = line
-            .iter()
-            .zip(&widths)
-            .map(|(cell, width)| format!("{cell:<width$}"))
-            .collect();
-        println!("{}", cells.join("  ").trim_end());
-    }
+    print_table(&table);
     ExitCode::SUCCESS
 }
 fn hooks_install_agents_cmd(root: &Path) -> ExitCode {
