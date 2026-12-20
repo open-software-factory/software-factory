@@ -41,7 +41,7 @@ osf pr doctor run --pr N --repo owner/name [--max-rounds N] [--worktree PATH] [-
 2. Select the builder from the `[agents]` table of `osf.toml` through the existing agents selection.
 3. Run the builder in the pull request head worktree with the blocker list, pull request state and linked issue text as data in the prompt.
 4. Require the builder to make at least one commit, each with exactly one Code-Generator trailer, no Co-Authored-By line and the OSF-Doctor-Pass: N marker, and require each new commit's author to be the builder app identity. A missing marker stops the round without pushing; osf does not rewrite the builder's commit.
-5. Run `osf verify --checkpoint pre-push` in the worktree with the builder token removed, then push the branch at most once with the supplied builder app token, without force. A failed check or push is not retried.
+5. Run `osf verify --checkpoint pre-push` in a temporary worktree with the head code and the base configuration, with the builder token removed, then push the branch at most once with the supplied builder app token, without force. A failed check or push is not retried.
 6. Record one `doctor-round` event and a final `run-complete` event in the journal. The round carries the blockers, last action, stop reason, head commit, builder, model and session when reported.
 7. The next workflow trigger starts the next round while the cumulative round count is below the pass cap.
 
@@ -63,7 +63,7 @@ It reads the journal for one pull request and prints the current round, the bloc
 - A queued, running, skipped or cancelled check is never reported as passed.
 - Run makes one repair round per invocation. It does not wait for checks and review itself; the workflow triggers the next round. The token and cost cap, the allow-forks input, the human stop label and the required-check filter are not enforced yet.
 - Run's builder output parsing for session and cost is best effort: it reads generic JSON fields when the agent prints them and leaves them unset otherwise. It never claims a value it did not read.
-- In CI, the journal state directory is local to the job. The head commit marker and a bot-owned pull request comment marker carry the pass count across runs; a persistent journal between CI jobs needs a follow-up.
+- In CI, the journal state directory is local to the job. The head commit marker and the `pass` file on a bot-owned `osf-doctor-<number>` branch carry the pass count across runs; the trigger reads that file with contents read, and the builder app still needs only contents write. A persistent journal between CI jobs needs a follow-up.
 - The pre-push check runs in a temporary worktree that carries the head code and the base configuration (osf.toml, .osf, .moon, moon.yml), so a builder edit cannot weaken its own checks.
 - The workflow runs the repair round inside the devcontainer image from the `devcontainer-image` input. The default is the factory devcontainer; an adopter needs to set its own image.
 
@@ -132,4 +132,4 @@ The follow-up is an adopt or sync command that owns the workflow file, its input
 
 ## Next slice
 
-The remaining work is: a live end-to-end run with a real builder agent and token path (not claimed by this repository's tests); persisting the journal state between CI jobs; the token and cost cap; the no-progress stop that compares blockers across rounds; the human stop label; the allow-forks input with a scoped builder token; the required-check filter; and stopping a waiting round when an upstream workflow succeeds.
+The remaining work is: a live end-to-end run with a real builder agent and token path (not claimed by this repository's tests); the token and cost cap; the no-progress stop that compares blockers across rounds; the human stop label; the allow-forks input with a scoped builder token; the required-check filter; and stopping a waiting round when an upstream workflow succeeds.

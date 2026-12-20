@@ -107,8 +107,6 @@ jobs:
             api.github.com:443
             codeload.github.com:443
             objects.githubusercontent.com:443
-            ghcr.io:443
-            pkg-containers.githubusercontent.com:443
             index.crates.io:443
             static.crates.io:443
             crates.io:443
@@ -169,7 +167,6 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
     permissions:
       contents: read
-      issues: read
       pull-requests: read
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
@@ -220,9 +217,9 @@ jobs:
               fi
               message=$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.message')
               pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
-              comment_pass=$(gh api "repos/$repo/issues/$pr/comments" --paginate --jq '.[].body' | sed -n 's/^<!-- osf-doctor-pass: \([0-9][0-9]*\) -->$/\1/p' | sort -n | tail -n 1)
-              if [ -n "$comment_pass" ] && { [ -z "$pass" ] || [ "$comment_pass" -gt "$pass" ]; }; then
-                pass="$comment_pass"
+              stored_pass=$(gh api "repos/$repo/contents/pass?ref=osf-doctor-$pr" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
+              if [ -n "$stored_pass" ] && { [ -z "$pass" ] || [ "$stored_pass" -gt "$pass" ]; }; then
+                pass="$stored_pass"
               fi
               if [ -n "$pass" ] && [ "$pass" -ge "$MAX_PASSES" ]; then
                 echo "pr-doctor: skipping pull request $pr: head commit records doctor pass $pass, at the pass cap $MAX_PASSES" >&2
@@ -345,6 +342,8 @@ jobs:
             opencode.ai:443
             api.opencode.ai:443
             models.opencode.ai:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
 
       - name: Require the Linux runner with the Rust toolchain this workflow assumes
         if: runner.os != 'Linux'
@@ -389,8 +388,6 @@ jobs:
           app-id: ${{ inputs.builder-app-id || vars.OSF_BUILDER_APP_ID }}
           private-key: ${{ secrets.OSF_BUILDER_APP_PRIVATE_KEY }}
           permission-contents: write
-          permission-pull-requests: write
-          permission-issues: write
 
       # One repair round. The command checks the plan, runs the configured
       # builder in the head worktree, validates the commits, pushes at most
@@ -441,7 +438,7 @@ jobs:
               --worktree /pr \
               --config-root /base
 
-      - name: Record the pass count on the pull request
+      - name: Record the pass count on the doctor state branch
         if: success()
         env:
           GH_TOKEN: ${{ steps.builder-token.outputs.token }}
@@ -449,9 +446,20 @@ jobs:
         run: |
           set -euo pipefail
           pass=$(git -C "${{ github.workspace }}/pr" log -1 --format=%B | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
-          if [ -n "$pass" ]; then
-            gh pr comment "$PR_NUMBER" --repo "${{ github.repository }}" --body "<!-- osf-doctor-pass: $pass -->"
+          if [ -z "$pass" ]; then exit 0; fi
+          branch="osf-doctor-$PR_NUMBER"
+          state=$(mktemp -d)
+          git -C "$state" init -q
+          url="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          if git -C "$state" fetch -q --depth 1 "$url" "refs/heads/$branch"; then
+            git -C "$state" checkout -q -B "$branch" FETCH_HEAD
+          else
+            git -C "$state" checkout -q --orphan "$branch"
           fi
+          printf '%s\n' "$pass" > "$state/pass"
+          git -C "$state" add pass
+          git -C "$state" -c user.name="opensoftwarefactory-builder[bot]" -c user.email="4960662+opensoftwarefactory-builder[bot]@users.noreply.github.com" commit -q -m "Record doctor pass $pass"
+          git -C "$state" push -q "$url" "HEAD:refs/heads/$branch"
 
   sweep:
     name: pr doctor conflict sweep
