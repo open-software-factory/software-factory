@@ -365,16 +365,25 @@ impl DoctorCheck for OsfVerify {
             let _ = std::fs::remove_dir_all(&temp);
             return Err(error);
         }
-        let fetched = Command::new("git")
+        let mut fetched = Command::new("git")
             .current_dir(&temp)
-            .args([
-                "fetch",
-                "--no-tags",
-                self.config_root.to_string_lossy().as_ref(),
-                base,
-            ])
+            .args(["fetch", "--no-tags", "--depth", "1", "origin", base])
             .output()
             .map_err(|e| format!("cannot fetch the base ref: {e}"))?;
+        if !fetched.status.success() {
+            fetched = Command::new("git")
+                .current_dir(&temp)
+                .args([
+                    "fetch",
+                    "--no-tags",
+                    "--depth",
+                    "1",
+                    self.config_root.to_string_lossy().as_ref(),
+                    "HEAD",
+                ])
+                .output()
+                .map_err(|e| format!("cannot fetch the base ref: {e}"))?;
+        }
         if !fetched.status.success() {
             let _ = Command::new("git")
                 .current_dir(worktree)

@@ -158,3 +158,15 @@ fn every_job_starts_with_harden_runner_and_every_action_is_pinned() {
         assert_eq!(sha.len(), 40, "pin by full commit SHA: {line}");
     }
 }
+#[test]
+fn the_pass_store_is_a_bot_branch_and_the_run_job_can_pull_the_image() {
+    let text = workflow_text();
+    assert!(text.contains("osf-doctor-$PR_NUMBER"));
+    assert!(text.contains("repos/$repo/contents/pass?ref=osf-doctor-$pr"));
+    assert!(text.contains("stored_pass"));
+    assert!(text.contains("Record the pass count on the doctor state branch"));
+    let run = job_body(&text, "run");
+    assert!(run.contains("ghcr.io:443"));
+    assert!(run.contains("pkg-containers.githubusercontent.com:443"));
+    assert!(run.contains("docker login ghcr.io"));
+}
