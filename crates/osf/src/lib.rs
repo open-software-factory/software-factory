@@ -24,6 +24,7 @@ pub mod githooks;
 pub mod github;
 pub mod github_work_tracker;
 pub mod hook;
+pub mod jobs;
 pub mod journal;
 pub mod lenses;
 pub mod lints;

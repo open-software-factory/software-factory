@@ -1,8 +1,8 @@
 use osf::pr_status::GhClient;
 use osf::{
     adopt, agents, answer, assets, changeset_risk, changeset_tests, check, checkpoint, config,
-    exclude, forge, git, githooks, github, hook, journal, lints, pr_doctor, pr_status, pr_tree,
-    reducer, review, review_run, review_table, reviewers, scan, section, verify,
+    exclude, forge, git, githooks, github, hook, jobs, journal, lints, pr_doctor, pr_status,
+    pr_tree, reducer, review, review_run, review_table, reviewers, scan, section, verify,
 };
 
 use clap::parser::ValueSource;
@@ -141,6 +141,11 @@ enum Command {
         #[command(subcommand)]
         action: AgentsAction,
     },
+    /// List the named factory jobs and which agents each has been proven against.
+    Jobs {
+        #[command(subcommand)]
+        action: JobsAction,
+    },
     /// Adopt the factory's files into this repository, or check an adoption.
     #[command(args_conflicts_with_subcommands = true)]
     Adopt(AdoptArgs),
@@ -264,6 +269,19 @@ struct DoctorArgs {
 enum AgentsAction {
     /// List every agent, with what `[agents]` in `osf.toml` selects.
     List(AgentsListArgs),
+}
+
+#[derive(Subcommand)]
+enum JobsAction {
+    /// List every named job, its entry point and its recorded proof.
+    List(JobsListArgs),
+}
+
+#[derive(Args)]
+struct JobsListArgs {
+    /// Print one JSON array instead of a table.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -1154,6 +1172,9 @@ fn main() -> ExitCode {
         Command::Agents {
             action: AgentsAction::List(args),
         } => agents_list_cmd(args),
+        Command::Jobs {
+            action: JobsAction::List(args),
+        } => jobs_list_cmd(args),
         Command::Adopt(args) => adopt_cmd(args),
         Command::Doctor(args) => doctor_cmd(args, cli.config.as_deref()),
         Command::Forge { action } => forge_cmd(action),
@@ -1607,6 +1628,95 @@ fn pr_doctor_plan_cmd(args: &PrDoctorPlanArgs) -> ExitCode {
                 return ExitCode::from(2);
             }
         },
+    }
+    ExitCode::SUCCESS
+}
+
+/// One job's row in `osf jobs list`.
+#[derive(serde::Serialize)]
+struct JobRow {
+    name: &'static str,
+    summary: &'static str,
+    skill: Option<&'static str>,
+    command: Option<&'static str>,
+    proven: Vec<ProvenRow>,
+}
+
+/// One recorded proof in a job's row.
+#[derive(serde::Serialize)]
+struct ProvenRow {
+    agent: &'static str,
+    model: Option<&'static str>,
+    evidence: &'static str,
+}
+
+fn jobs_list_cmd(args: &JobsListArgs) -> ExitCode {
+    let rows: Vec<JobRow> = jobs::JOBS
+        .iter()
+        .map(|job| JobRow {
+            name: job.name,
+            summary: job.summary,
+            skill: job.skill,
+            command: job.command,
+            proven: job
+                .proven
+                .iter()
+                .map(|proof| ProvenRow {
+                    agent: proof.agent,
+                    model: proof.model,
+                    evidence: proof.evidence,
+                })
+                .collect(),
+        })
+        .collect();
+    if args.json {
+        match serde_json::to_string(&rows) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                eprintln!("osf jobs list: {e}");
+                return ExitCode::from(2);
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+    let mut table: Vec<Vec<String>> = vec![["job", "entry point", "proven agents"]
+        .iter()
+        .map(ToString::to_string)
+        .collect()];
+    for row in &rows {
+        let entry = match (row.skill, row.command) {
+            (Some(skill), Some(command)) => format!("{skill}, {command}"),
+            (Some(skill), None) => skill.to_string(),
+            (None, Some(command)) => command.to_string(),
+            (None, None) => "none".to_string(),
+        };
+        let proven = if row.proven.is_empty() {
+            "none".to_string()
+        } else {
+            row.proven
+                .iter()
+                .map(|p| match p.model {
+                    Some(model) => format!("{} ({model})", p.agent),
+                    None => p.agent.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        table.push(vec![row.name.to_string(), entry, proven]);
+    }
+    let mut widths = vec![0; 3];
+    for line in &table {
+        for (width, cell) in widths.iter_mut().zip(line) {
+            *width = (*width).max(cell.len());
+        }
+    }
+    for line in &table {
+        let cells: Vec<String> = line
+            .iter()
+            .zip(&widths)
+            .map(|(cell, width)| format!("{cell:<width$}"))
+            .collect();
+        println!("{}", cells.join("  ").trim_end());
     }
     ExitCode::SUCCESS
 }
