@@ -361,7 +361,7 @@ jobs:
           repository: ${{ github.repository }}
           ref: ${{ matrix.base_sha }}
           path: base
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check out the pull request head worktree
@@ -370,7 +370,7 @@ jobs:
           repository: ${{ matrix.head_repo }}
           ref: ${{ matrix.head_sha }}
           path: pr
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Fetch the built osf
@@ -418,6 +418,8 @@ jobs:
           mkdir -p osf-state osf-home
           chmod -R a+rwX osf-state osf-home
           printf '[safe]\n\tdirectory = /pr\n\tdirectory = /base\n' > osf-home/.gitconfig
+          stored_pass=$(gh api "repos/${{ github.repository }}/contents/pass?ref=osf-doctor-$PR_NUMBER" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
+          prior_rounds=${stored_pass:-0}
           docker run --rm \
             --user "$(id -u):$(id -g)" \
             -v "${{ github.workspace }}/osf-bin:/osf-bin:ro" \
@@ -435,6 +437,7 @@ jobs:
               --repo "${{ github.repository }}" \
               --pr "$PR_NUMBER" \
               --max-rounds "${{ inputs.max-passes == null && 3 || inputs.max-passes }}" \
+              --prior-rounds "$prior_rounds" \
               --worktree /pr \
               --config-root /base
 

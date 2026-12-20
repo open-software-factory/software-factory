@@ -443,6 +443,9 @@ struct PrDoctorRunArgs {
     /// the head commit's OSF-Doctor-Pass trailer.
     #[arg(long, default_value_t = pr_doctor::run::DEFAULT_MAX_ROUNDS)]
     max_rounds: u32,
+    /// Rounds already recorded by the durable pass store.
+    #[arg(long, default_value_t = 0)]
+    prior_rounds: u32,
     /// The worktree at the pull request head. Defaults to this repository.
     #[arg(long)]
     worktree: Option<PathBuf>,
@@ -1694,6 +1697,7 @@ fn pr_doctor_run_cmd(args: &PrDoctorRunArgs) -> ExitCode {
         repo: &repo,
         pr: &pr,
         max_rounds: args.max_rounds,
+        prior_rounds: args.prior_rounds,
         worktree: &worktree,
         state_dir: &state_dir,
         expected_builder_login: expected.as_deref(),

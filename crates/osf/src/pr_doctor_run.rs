@@ -268,6 +268,8 @@ pub struct RunRequest<'a> {
     pub repo: &'a str,
     pub pr: &'a str,
     pub max_rounds: u32,
+    /// Rounds already recorded on the durable pass store.
+    pub prior_rounds: u32,
     pub worktree: &'a Path,
     pub state_dir: &'a Path,
     /// When set, the token's login must equal this builder app login.
@@ -367,7 +369,7 @@ impl DoctorCheck for OsfVerify {
         }
         let mut fetched = Command::new("git")
             .current_dir(&temp)
-            .args(["fetch", "--no-tags", "--depth", "1", "origin", base])
+            .args(["fetch", "--no-tags", "origin", base])
             .output()
             .map_err(|e| format!("cannot fetch the base ref: {e}"))?;
         if !fetched.status.success() {
@@ -376,8 +378,6 @@ impl DoctorCheck for OsfVerify {
                 .args([
                     "fetch",
                     "--no-tags",
-                    "--depth",
-                    "1",
                     self.config_root.to_string_lossy().as_ref(),
                     "HEAD",
                 ])
@@ -943,7 +943,7 @@ pub fn run(req: &RunRequest<'_>, clients: &RunClients<'_>) -> Result<RunReport, 
         .ok()
         .and_then(|message| parse_doctor_pass(&message))
         .unwrap_or(0);
-    let previous_rounds = view.max_round.max(marker_round);
+    let previous_rounds = view.max_round.max(marker_round).max(req.prior_rounds);
     if previous_rounds >= req.max_rounds {
         return simple_outcome(
             req,
@@ -1574,6 +1574,7 @@ mod tests {
             repo: REPO,
             pr: "398",
             max_rounds,
+            prior_rounds: 0,
             worktree: dir,
             state_dir: dir,
             expected_builder_login: None,
