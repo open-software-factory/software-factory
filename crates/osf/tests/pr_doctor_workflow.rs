@@ -55,9 +55,7 @@ fn only_the_run_job_mints_the_builder_token_and_holds_the_secret() {
         "{run}"
     );
     assert!(
-        run.contains(
-            "DEEPSEEK_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL || secrets.OSF_REVIEW_DEEPSEEK_API_KEY }}"
-        ),
+        run.contains("DEEPSEEK_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}"),
         "{run}"
     );
     assert!(run.contains("permission-contents: write"), "{run}");

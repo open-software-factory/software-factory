@@ -58,9 +58,6 @@ on:
       BUILDER_APP_PRIVATE_KEY:
         description: Legacy alias for the builder app private key used by osf's own direct triggers when OSF_BUILDER_APP_PRIVATE_KEY is unset.
         required: false
-      OSF_REVIEW_DEEPSEEK_API_KEY:
-        description: Legacy provider credential used by osf's own direct triggers when OSF_BUILDER_PROVIDER_CREDENTIAL is unset.
-        required: false
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_run:
@@ -410,10 +407,10 @@ jobs:
           # builder agent's own credential variable name from
           # crates/osf/src/agents.rs. osf passes only the selected builder's
           # listed variable to the builder process.
-          DEEPSEEK_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL || secrets.OSF_REVIEW_DEEPSEEK_API_KEY }}
-          CODEX_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL || secrets.OSF_REVIEW_DEEPSEEK_API_KEY }}
-          OPENCODE_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL || secrets.OSF_REVIEW_DEEPSEEK_API_KEY }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL || secrets.OSF_REVIEW_DEEPSEEK_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
+          CODEX_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
+          OPENCODE_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
         run: |
           set -euo pipefail
           chmod +x osf-bin/osf
