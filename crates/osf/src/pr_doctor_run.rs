@@ -2101,6 +2101,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[allow(clippy::items_after_statements)]
     fn the_real_osf_verify_removes_the_builder_token() -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir() // osf: temp-dir allowed, removed after this test
