@@ -1,5 +1,7 @@
 mod common;
 
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use common::{scratch_git, unique_dir};
 use osf::pr_doctor::run::{DoctorCheck, OsfVerify};
 
@@ -47,8 +49,12 @@ exit 0
     )
     .expect("script writes");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for name in ["OSF_BUILDER_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
-        std::env::set_var(name, "must-not-leak");
+        // SAFETY: this test holds ENV_LOCK and no other test mutates the environment.
+        unsafe { std::env::set_var(name, "must-not-leak") };
     }
     let result = OsfVerify {
         config_root: base.clone(),
@@ -56,7 +62,8 @@ exit 0
     }
     .run(&repo.dir, "main");
     for name in ["OSF_BUILDER_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
-        std::env::remove_var(name);
+        // SAFETY: this test holds ENV_LOCK and no other test mutates the environment.
+        unsafe { std::env::remove_var(name) };
     }
     assert!(result.is_ok(), "{result:?}");
     let _ = std::fs::remove_dir_all(&base);

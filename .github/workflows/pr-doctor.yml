@@ -204,7 +204,7 @@ jobs:
           else
             add_pr() {
               local pr="$1"
-              local info head_sha state draft fork mergeable message pass
+              local info head_sha state draft fork mergeable pass
               info=$(gh api "repos/$repo/pulls/$pr" --jq '{pr: .number, head_sha: .head.sha, head_ref: .head.ref, head_repo: .head.repo.full_name, base_sha: .base.sha, fork: (.head.repo.full_name != .base.repo.full_name), state: .state, draft: .draft, mergeable: .mergeable}')
               mergeable=$(gh pr view "$pr" --repo "$repo" --json mergeable --jq .mergeable)
               head_sha=$(printf '%s' "$info" | jq -r '.head_sha')
@@ -215,12 +215,7 @@ jobs:
                 echo "pr-doctor: skipping pull request $pr: state=$state draft=$draft fork=$fork" >&2
                 return
               fi
-              message=$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.message')
-              pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
-              stored_pass=$(gh api "repos/$repo/contents/pass?ref=osf-doctor-$pr" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
-              if [ -n "$stored_pass" ] && { [ -z "$pass" ] || [ "$stored_pass" -gt "$pass" ]; }; then
-                pass="$stored_pass"
-              fi
+              pass=$(gh api "repos/$repo/contents/pass?ref=osf-doctor-$pr" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
               if [ -n "$pass" ] && [ "$pass" -ge "$MAX_PASSES" ]; then
                 echo "pr-doctor: skipping pull request $pr: head commit records doctor pass $pass, at the pass cap $MAX_PASSES" >&2
                 return
@@ -432,7 +427,7 @@ jobs:
             -e OSF_STATE_DIR=/osf-state \
             -e GH_TOKEN -e OSF_BUILDER_TOKEN -e OSF_BUILDER_IDENTITY -e PR_NUMBER \
             -e DEEPSEEK_API_KEY -e CODEX_API_KEY -e OPENCODE_API_KEY -e CLAUDE_CODE_OAUTH_TOKEN \
-            "${{ inputs.devcontainer-image }}" \
+            "${{ inputs.devcontainer-image || 'ghcr.io/open-software-factory/devcontainer@sha256:bb1d03e038d6c6290d9ab3cd5f82fe44276938cde4ddd3137bc56b01405ebd68' }}" \
             /osf-bin/osf pr doctor run \
               --repo "${{ github.repository }}" \
               --pr "$PR_NUMBER" \

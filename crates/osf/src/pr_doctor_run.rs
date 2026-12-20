@@ -632,15 +632,6 @@ fn finish(req: &RunRequest<'_>, data: OutcomeData) -> Result<RunReport, DoctorEr
     })
 }
 
-fn parse_doctor_pass(message: &str) -> Option<u32> {
-    message
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix(DOCTOR_PASS_TRAILER))
-        .filter_map(|rest| rest.split_whitespace().next())
-        .filter_map(|value| value.parse::<u32>().ok())
-        .max()
-}
-
 fn build_prompt(
     repo: &str,
     pr: &str,
@@ -888,13 +879,7 @@ pub fn run(req: &RunRequest<'_>, clients: &RunClients<'_>) -> Result<RunReport, 
         );
     }
 
-    let marker_round = clients
-        .worktree_ops
-        .head_message(req.worktree)
-        .ok()
-        .and_then(|message| parse_doctor_pass(&message))
-        .unwrap_or(0);
-    let previous_rounds = view.max_round.max(marker_round).max(req.prior_rounds);
+    let previous_rounds = view.max_round.max(req.prior_rounds);
     if previous_rounds >= req.max_rounds {
         return simple_outcome(
             req,
