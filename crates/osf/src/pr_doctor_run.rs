@@ -290,6 +290,8 @@ pub trait DoctorCheck {
 pub struct OsfVerify {
     /// The trusted base checkout whose configuration files are copied in.
     pub config_root: PathBuf,
+    /// An explicit verify executable, used by tests.
+    pub exe: Option<PathBuf>,
 }
 
 fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -333,8 +335,11 @@ fn copy_base_config(config_root: &Path, worktree: &Path) -> Result<(), String> {
 }
 
 impl DoctorCheck for OsfVerify {
-    fn run(&self, worktree: &Path, base: &str) -> Result<(), String> {
-        let exe = std::env::current_exe().map_err(|e| format!("cannot find osf: {e}"))?;
+    fn run(&self, worktree: &Path, _base: &str) -> Result<(), String> {
+        let exe = match &self.exe {
+            Some(exe) => exe.clone(),
+            None => std::env::current_exe().map_err(|e| format!("cannot find osf: {e}"))?,
+        };
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -367,23 +372,16 @@ impl DoctorCheck for OsfVerify {
             let _ = std::fs::remove_dir_all(&temp);
             return Err(error);
         }
-        let mut fetched = Command::new("git")
+        let fetched = Command::new("git")
             .current_dir(&temp)
-            .args(["fetch", "--no-tags", "origin", base])
+            .args([
+                "fetch",
+                "--no-tags",
+                self.config_root.to_string_lossy().as_ref(),
+                "HEAD",
+            ])
             .output()
             .map_err(|e| format!("cannot fetch the base ref: {e}"))?;
-        if !fetched.status.success() {
-            fetched = Command::new("git")
-                .current_dir(&temp)
-                .args([
-                    "fetch",
-                    "--no-tags",
-                    self.config_root.to_string_lossy().as_ref(),
-                    "HEAD",
-                ])
-                .output()
-                .map_err(|e| format!("cannot fetch the base ref: {e}"))?;
-        }
         if !fetched.status.success() {
             let _ = Command::new("git")
                 .current_dir(worktree)
@@ -396,7 +394,7 @@ impl DoctorCheck for OsfVerify {
                 .output();
             let _ = std::fs::remove_dir_all(&temp);
             return Err(format!(
-                "cannot fetch the base ref {base}: {}",
+                "cannot fetch the base ref: {}",
                 String::from_utf8_lossy(&fetched.stderr).trim()
             ));
         }
@@ -2097,6 +2095,72 @@ mod tests {
         std::fs::create_dir_all(&base)?;
         std::fs::create_dir_all(&head)?;
         assert!(copy_base_config(&base, &head).is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_real_osf_verify_removes_the_builder_token() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir() // osf: temp-dir allowed, removed after this test
+            .join(format!(
+                "osf-doctor-verify-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            ));
+        let repo = root.join("repo");
+        let base = root.join("base");
+        std::fs::create_dir_all(&repo)?;
+        fn git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
+            let status = Command::new("git").current_dir(dir).args(args).status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(format!("git {args:?} failed")))
+            }
+        }
+        git(&repo, &["init", "-q"])?;
+        git(&repo, &["config", "user.email", "test@example.com"])?;
+        git(&repo, &["config", "user.name", "Test"])?;
+        std::fs::write(repo.join("osf.toml"), "base")?;
+        git(&repo, &["add", "osf.toml"])?;
+        git(&repo, &["commit", "-q", "-m", "base"])?;
+        std::fs::write(repo.join("head.txt"), "head")?;
+        git(&repo, &["add", "head.txt"])?;
+        git(&repo, &["commit", "-q", "-m", "head"])?;
+        let status = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "clone",
+                "-q",
+                repo.to_string_lossy().as_ref(),
+                base.to_string_lossy().as_ref(),
+            ])
+            .status()?;
+        assert!(status.success());
+        git(&base, &["checkout", "-q", "HEAD~1"])?;
+        let script = root.join("verify.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+set -eu
+[ -z "${OSF_BUILDER_TOKEN:-}" ] || exit 11
+[ -z "${GH_TOKEN:-}" ] || exit 12
+[ -z "${GITHUB_TOKEN:-}" ] || exit 13
+[ "$(cat osf.toml)" = "base" ] || exit 14
+exit 0
+"#,
+        )?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        let result = OsfVerify {
+            config_root: base.clone(),
+            exe: Some(script),
+        }
+        .run(&repo, "main");
+        assert!(result.is_ok(), "{result:?}");
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

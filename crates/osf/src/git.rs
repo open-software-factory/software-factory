@@ -1530,4 +1530,21 @@ mod tests {
             "new.rs"
         );
     }
+
+    #[test]
+    fn a_git_error_redacts_an_extraheader_argument() {
+        let dir = std::env::temp_dir(); // osf: temp-dir allowed, read by git only
+        let err = run(
+            &dir,
+            &[
+                "-c",
+                "http.extraheader=AUTHORIZATION: basic secret-token",
+                "status",
+                "--definitely-not-a-git-option",
+            ],
+        )
+        .expect_err("the invalid option fails");
+        assert!(!format!("{err:?}").contains("secret-token"));
+        assert!(format!("{err:?}").contains("http.extraheader=<redacted>"));
+    }
 }
