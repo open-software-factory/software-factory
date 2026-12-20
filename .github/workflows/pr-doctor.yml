@@ -229,6 +229,7 @@ jobs:
             if [ "$scheduled" = "1" ] && [ "$mergeable" != "CONFLICTING" ] && [ -z "$pass" ]; then
               return
             fi
+            info=$(jq -c --arg pass "$pass" '. + {pass: $pass}' <<<"$info")
             items=$(jq -c --argjson item "$info" '. + [$item]' <<<"$items")
           }
           case "$EVENT_NAME" in
@@ -404,6 +405,7 @@ jobs:
           PR_NUMBER: ${{ matrix.pr }}
           OSF_BUILDER_IDENTITY: ${{ steps.builder-token.outputs.app-slug }}[bot]
           OSF_STATE_DIR: ${{ github.workspace }}/osf-state
+          PRIOR_ROUNDS: ${{ matrix.pass }}
           # The same provider credential is exposed under each supported
           # builder agent's own credential variable name from
           # crates/osf/src/agents.rs. osf passes only the selected builder's
@@ -418,12 +420,7 @@ jobs:
           mkdir -p osf-state osf-home
           chmod -R a+rwX osf-state osf-home
           printf '[safe]\n\tdirectory = /pr\n\tdirectory = /base\n' > osf-home/.gitconfig
-          stored_pass=$(gh api "repos/${{ github.repository }}/contents/pass?ref=osf-doctor-$PR_NUMBER" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
-          if [ -z "$stored_pass" ]; then
-            message=$(git -C "${{ github.workspace }}/pr" log -1 --format=%B)
-            stored_pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
-          fi
-          prior_rounds=${stored_pass:-0}
+          prior_rounds="${PRIOR_ROUNDS:-0}"
           docker run --rm \
             --user "$(id -u):$(id -g)" \
             -v "${{ github.workspace }}/osf-bin:/osf-bin:ro" \

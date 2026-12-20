@@ -59,6 +59,20 @@ fn json_leaves(text: &str) -> Vec<String> {
     out
 }
 
+/// Every environment variable name that can hold a code-host token or a provider credential.
+pub(crate) fn variable_names() -> impl Iterator<Item = &'static str> {
+    CODE_HOST_TOKENS
+        .iter()
+        .copied()
+        .chain(agents::KNOWN_CREDENTIAL_VARS.iter().copied())
+        .chain(
+            agents::AGENTS
+                .iter()
+                .filter_map(|agent| agent.review.as_ref())
+                .flat_map(|review| review.credential_env.iter().copied()),
+        )
+}
+
 /// What replaces a secret's value.
 pub const MARKER: &str = "[removed: a secret this job holds]";
 
