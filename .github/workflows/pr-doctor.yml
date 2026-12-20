@@ -107,6 +107,8 @@ jobs:
             api.github.com:443
             codeload.github.com:443
             objects.githubusercontent.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
             index.crates.io:443
             static.crates.io:443
             crates.io:443
@@ -167,6 +169,7 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
     permissions:
       contents: read
+      issues: read
       pull-requests: read
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
@@ -217,6 +220,10 @@ jobs:
               fi
               message=$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.message')
               pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
+              comment_pass=$(gh api "repos/$repo/issues/$pr/comments" --paginate --jq '.[].body' | sed -n 's/^<!-- osf-doctor-pass: \([0-9][0-9]*\) -->$/\1/p' | sort -n | tail -n 1)
+              if [ -n "$comment_pass" ] && { [ -z "$pass" ] || [ "$comment_pass" -gt "$pass" ]; }; then
+                pass="$comment_pass"
+              fi
               if [ -n "$pass" ] && [ "$pass" -ge "$MAX_PASSES" ]; then
                 echo "pr-doctor: skipping pull request $pr: head commit records doctor pass $pass, at the pass cap $MAX_PASSES" >&2
                 return
@@ -305,6 +312,7 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
     permissions:
       contents: read
+      packages: read
       pull-requests: read
       checks: read
       issues: read
@@ -381,12 +389,18 @@ jobs:
           app-id: ${{ inputs.builder-app-id || vars.OSF_BUILDER_APP_ID }}
           private-key: ${{ secrets.OSF_BUILDER_APP_PRIVATE_KEY }}
           permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
 
       # One repair round. The command checks the plan, runs the configured
       # builder in the head worktree, validates the commits, pushes at most
       # once with the builder token, and journals the outcome. It never
       # merges, approves, force-pushes or edits a human comment.
+      - name: Log in to ghcr.io to pull the devcontainer image
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
       - name: Run one PR Doctor repair round
+        id: doctor
         env:
           GH_TOKEN: ${{ github.token }}
           OSF_BUILDER_TOKEN: ${{ steps.builder-token.outputs.token }}
@@ -426,6 +440,18 @@ jobs:
               --max-rounds "${{ inputs.max-passes == null && 3 || inputs.max-passes }}" \
               --worktree /pr \
               --config-root /base
+
+      - name: Record the pass count on the pull request
+        if: success()
+        env:
+          GH_TOKEN: ${{ steps.builder-token.outputs.token }}
+          PR_NUMBER: ${{ matrix.pr }}
+        run: |
+          set -euo pipefail
+          pass=$(git -C "${{ github.workspace }}/pr" log -1 --format=%B | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
+          if [ -n "$pass" ]; then
+            gh pr comment "$PR_NUMBER" --repo "${{ github.repository }}" --body "<!-- osf-doctor-pass: $pass -->"
+          fi
 
   sweep:
     name: pr doctor conflict sweep

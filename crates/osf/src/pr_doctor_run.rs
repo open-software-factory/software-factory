@@ -21,7 +21,7 @@ use crate::{git, work_item::GhIssues};
 use serde::Serialize;
 use serde_json::Value;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The JSON shape `status` prints.
@@ -285,11 +285,36 @@ pub trait DoctorCheck {
 
 /// Runs `osf verify --checkpoint pre-push` with the builder token removed,
 /// in a temporary worktree carrying the base configuration over the head code.
-pub struct OsfVerify;
+pub struct OsfVerify {
+    /// The trusted base checkout whose configuration files are copied in.
+    pub config_root: PathBuf,
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+    } else {
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(src, dst)?;
+    }
+    Ok(())
+}
 
 impl DoctorCheck for OsfVerify {
     fn run(&self, worktree: &Path, base: &str) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find osf: {e}"))?;
+        if !self.config_root.join("osf.toml").is_file() {
+            return Err(format!(
+                "the base configuration has no osf.toml: {}",
+                self.config_root.display()
+            ));
+        }
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -309,11 +334,24 @@ impl DoctorCheck for OsfVerify {
         if !add.success() {
             return Err("cannot create the check worktree".to_string());
         }
-        for path in ["osf.toml", ".osf", ".moon", "moon.yml"] {
-            let _ = Command::new("git")
-                .current_dir(&temp)
-                .args(["checkout", base, "--", path])
-                .output();
+        for name in ["osf.toml", ".osf", ".moon", "moon.yml"] {
+            let src = self.config_root.join(name);
+            let dst = temp.join(name);
+            if src.exists() {
+                if let Err(error) = copy_tree(&src, &dst) {
+                    let _ = Command::new("git")
+                        .current_dir(worktree)
+                        .args([
+                            "worktree",
+                            "remove",
+                            "--force",
+                            temp.to_string_lossy().as_ref(),
+                        ])
+                        .output();
+                    let _ = std::fs::remove_dir_all(&temp);
+                    return Err(format!("cannot copy the base {name}: {error}"));
+                }
+            }
         }
         let _ = std::fs::create_dir_all(temp.join(".osf/out"));
         let output = Command::new(exe)

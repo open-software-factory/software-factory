@@ -63,7 +63,7 @@ It reads the journal for one pull request and prints the current round, the bloc
 - A queued, running, skipped or cancelled check is never reported as passed.
 - Run makes one repair round per invocation. It does not wait for checks and review itself; the workflow triggers the next round. The token and cost cap, the allow-forks input, the human stop label and the required-check filter are not enforced yet.
 - Run's builder output parsing for session and cost is best effort: it reads generic JSON fields when the agent prints them and leaves them unset otherwise. It never claims a value it did not read.
-- In CI, the journal state directory is local to the job. The head commit marker carries the pass count across runs; a persistent journal between CI jobs needs a follow-up.
+- In CI, the journal state directory is local to the job. The head commit marker and a bot-owned pull request comment marker carry the pass count across runs; a persistent journal between CI jobs needs a follow-up.
 - The pre-push check runs in a temporary worktree that carries the head code and the base configuration (osf.toml, .osf, .moon, moon.yml), so a builder edit cannot weaken its own checks.
 - The workflow runs the repair round inside the devcontainer image from the `devcontainer-image` input. The default is the factory devcontainer; an adopter needs to set its own image.
 
