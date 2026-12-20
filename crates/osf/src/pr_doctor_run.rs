@@ -283,20 +283,57 @@ pub trait DoctorCheck {
     fn run(&self, worktree: &Path, base: &str) -> Result<(), String>;
 }
 
-/// Runs `osf verify --checkpoint pre-push` with the builder token removed.
+/// Runs `osf verify --checkpoint pre-push` with the builder token removed,
+/// in a temporary worktree carrying the base configuration over the head code.
 pub struct OsfVerify;
 
 impl DoctorCheck for OsfVerify {
     fn run(&self, worktree: &Path, base: &str) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find osf: {e}"))?;
-        let output = Command::new(exe)
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let temp =
+            std::env::temp_dir().join(format!("osf-doctor-check-{}-{nanos}", std::process::id()));
+        let add = Command::new("git")
             .current_dir(worktree)
+            .args([
+                "worktree",
+                "add",
+                "--detach",
+                temp.to_string_lossy().as_ref(),
+                "HEAD",
+            ])
+            .status()
+            .map_err(|e| format!("cannot create the check worktree: {e}"))?;
+        if !add.success() {
+            return Err("cannot create the check worktree".to_string());
+        }
+        for path in ["osf.toml", ".osf", ".moon", "moon.yml"] {
+            let _ = Command::new("git")
+                .current_dir(&temp)
+                .args(["checkout", base, "--", path])
+                .output();
+        }
+        let _ = std::fs::create_dir_all(temp.join(".osf/out"));
+        let output = Command::new(exe)
+            .current_dir(&temp)
             .args(["verify", "--checkpoint", "pre-push", "--base", base])
             .env_remove("OSF_BUILDER_TOKEN")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .output()
             .map_err(|e| format!("cannot run osf verify: {e}"))?;
+        let _ = Command::new("git")
+            .current_dir(worktree)
+            .args([
+                "worktree",
+                "remove",
+                "--force",
+                temp.to_string_lossy().as_ref(),
+            ])
+            .output();
+        let _ = std::fs::remove_dir_all(&temp);
         if output.status.success() {
             return Ok(());
         }
