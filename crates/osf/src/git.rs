@@ -1127,6 +1127,42 @@ mod tests {
         assert!(!text.contains("http.extraheader"), "{text}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn push_with_token_leaves_the_repository_pre_push_hook_in_force() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("git-push-hook");
+        let remote = TempDir::new("git-push-hook-remote");
+        init_repo(&dir, false);
+        init_repo(&remote, true);
+        std::fs::write(dir.join("a.txt"), "one\n").expect("write");
+        run_ok(&dir, &["add", "-A"]);
+        run_ok(&dir, &["commit", "-q", "-m", "base"]);
+        run_ok(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                remote.to_str().expect("utf8 temp path"),
+            ],
+        );
+        let marker = dir.join("pre-push-ran");
+        let hook = dir.join(".git").join("hooks").join("pre-push");
+        std::fs::create_dir_all(hook.parent().expect("hook parent")).expect("hooks dir creates");
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\nprintf ran > '{}'\n", marker.display()),
+        )
+        .expect("hook writes");
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        push_with_token(&dir, "origin", "HEAD:refs/heads/test", "token").expect("pushes");
+        assert!(
+            marker.is_file(),
+            "push_with_token must leave the pre-push hook in force"
+        );
+    }
+
     #[test]
     fn the_three_common_remote_shapes_parse_the_same_way() {
         for url in [

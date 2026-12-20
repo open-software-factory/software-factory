@@ -33,7 +33,7 @@ The plan is deterministic. The same saved reads give the same bytes. It makes no
 
 ### run
 
-osf pr doctor run --pr N --repo owner/name [--max-rounds N] [--worktree PATH] [--config-root PATH] [--format text|json]
+osf pr doctor run --pr N --repo owner/name [--max-rounds N] [--prior-rounds N] [--worktree PATH] [--config-root PATH] [--format text|json]
 
 --worktree defaults to the current repository root; --config-root defaults to the worktree and names the `osf.toml` whose `[agents]` selection picks the builder. The builder app token is read from `OSF_BUILDER_TOKEN`, or from `GH_TOKEN` or `GITHUB_TOKEN` when that is unset; a non-bot token or the workflow token is refused. `OSF_BUILDER_IDENTITY` optionally names the expected builder app login. One invocation does one repair round:
 

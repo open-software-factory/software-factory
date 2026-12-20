@@ -360,7 +360,7 @@ impl DoctorCheck for OsfVerify {
             return Err(format!("cannot fetch the base ref: {error}"));
         }
         let _ = std::fs::create_dir_all(temp.join(".osf/out"));
-        let output = Command::new(exe)
+        let output = match Command::new(exe)
             .current_dir(&temp)
             .args(["verify", "--checkpoint", "pre-push", "--base", "FETCH_HEAD"])
             .env_remove("OSF_BUILDER_TOKEN")
@@ -371,7 +371,14 @@ impl DoctorCheck for OsfVerify {
             .env_remove("OPENCODE_API_KEY")
             .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
             .output()
-            .map_err(|e| format!("cannot run osf verify: {e}"))?;
+        {
+            Ok(output) => output,
+            Err(error) => {
+                let _ = crate::git::worktree_remove(worktree, &temp);
+                let _ = std::fs::remove_dir_all(&temp);
+                return Err(format!("cannot run osf verify: {error}"));
+            }
+        };
         let _ = crate::git::worktree_remove(worktree, &temp);
         let _ = std::fs::remove_dir_all(&temp);
         if output.status.success() {
@@ -1820,6 +1827,69 @@ mod tests {
             "{}",
             report.stop_reason
         );
+        assert_eq!(builder.requests.borrow().len(), 1);
+        assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 1);
+    }
+
+    #[test]
+    fn prior_rounds_from_the_durable_store_stops_at_the_pass_cap() {
+        let dir = TempDir::new("osf-doctor-prior-cap");
+        let gh = FakeGh::new("OPEN", false, false);
+        let worktree = FakeWorktree::new();
+        let builder = FakeBuilder::new(&worktree);
+        let identity = FakeIdentity::default();
+        let issues = FakeIssues;
+        let request = RunRequest {
+            prior_rounds: 1,
+            ..req(&dir, 1)
+        };
+        let clients = RunClients {
+            gh: &gh,
+            issues: &issues,
+            builder: &builder,
+            identity: &identity,
+            worktree_ops: &worktree,
+            check: &FakeCheck,
+            builder_token: Some("token"),
+        };
+        let report = run(&request, &clients).expect("stops at the cap");
+        assert_eq!(report.outcome, DoctorRunOutcome::Blocked);
+        assert!(
+            report.stop_reason.contains("pass cap reached"),
+            "{}",
+            report.stop_reason
+        );
+        assert!(builder.requests.borrow().is_empty());
+        assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 0);
+    }
+
+    #[test]
+    fn a_nonzero_prior_round_count_ignores_the_head_marker() {
+        let dir = TempDir::new("osf-doctor-prior-marker");
+        let gh = FakeGh::new("OPEN", false, false);
+        let worktree = FakeWorktree::new();
+        worktree.state.lock().expect("lock").message =
+            "old\n\nCode-Generator: Example <noreply@example.com>\nOSF-Doctor-Pass: 99\n"
+                .to_string();
+        let builder = FakeBuilder::new(&worktree);
+        let identity = FakeIdentity::default();
+        let issues = FakeIssues;
+        let request = RunRequest {
+            prior_rounds: 1,
+            ..req(&dir, 2)
+        };
+        let clients = RunClients {
+            gh: &gh,
+            issues: &issues,
+            builder: &builder,
+            identity: &identity,
+            worktree_ops: &worktree,
+            check: &FakeCheck,
+            builder_token: Some("token"),
+        };
+        let report = run(&request, &clients).expect("runs the next round");
+        assert_eq!(report.outcome, DoctorRunOutcome::Completed);
+        assert_eq!(report.round, 2);
         assert_eq!(builder.requests.borrow().len(), 1);
         assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 1);
     }

@@ -172,4 +172,9 @@ fn the_pass_store_is_a_bot_branch_and_the_run_job_can_pull_the_image() {
     assert!(run.contains("ghcr.io:443"));
     assert!(run.contains("pkg-containers.githubusercontent.com:443"));
     assert!(run.contains("docker login ghcr.io"));
+    assert!(
+        run.contains("contents/pass?ref=osf-doctor-$PR_NUMBER"),
+        "{run}"
+    );
+    assert!(run.contains("--prior-rounds \"$prior_rounds\""), "{run}");
 }
