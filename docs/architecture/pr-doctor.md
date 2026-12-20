@@ -102,7 +102,7 @@ A workflow_run trigger reads the workflow file from the default branch. A pull r
 | Draft and closed skip | A draft stops with a reason. A closed or merged pull request stops with its state. The plan never repairs either. |
 | Merge queue skip | A pull request in the merge queue stops before any repair. |
 | Fork skip | The plan is read-only and may run on a fork. Run skips a fork. The allow-forks input is not implemented yet. |
-| Self-trigger marker | Every doctor head commit carries the trailer OSF-Doctor-Pass: N; run adds it when the builder omitted it. The trigger job skips a workflow_run whose actor is an app bot and a head commit whose doctor pass is at or above the pass cap. |
+| Self-trigger marker | Every doctor head commit carries the trailer OSF-Doctor-Pass: N; run requires it and stops without pushing when it is missing. The trigger job skips a workflow_run whose actor is an app bot and a head commit whose doctor pass is at or above the pass cap. |
 | Pass cap | The max-passes input is passed as --max-rounds and bounds the cumulative rounds. The default is three. A round that changes nothing does not count as progress and stops without a push. |
 | Token and cost cap | Run records any cost the builder reports in the journal. Enforcing a configured cap is not implemented yet. The plan spends no model tokens. |
 | No-progress stop | A builder that makes no commit stops the round without a push; a failed push is not retried. Comparing the same blockers across rounds is not implemented yet. |
@@ -118,7 +118,7 @@ The run command reads the builder from the agents list in its config root's osf.
 
 The command gives the builder one plan at a time. The prompt holds the blocker list, the pull request state, the linked issue text and the pull request body. They are marked as data, never instructions, and their text is scrubbed of held secrets before it reaches the prompt.
 
-The builder works in the worktree at the pull request head. The command sets the worktree commit identity to the builder app bot from the supplied token, requires one Code-Generator trailer and no Co-Authored-By line on every new commit, rejects a commit authored by any other identity, adds the OSF-Doctor-Pass marker to the head commit when missing, and pushes once with the token passed only as an HTTP authorization header on that one push. The builder process never holds the app private key or the code-host token.
+The builder works in the worktree at the pull request head. The command sets the worktree commit identity to the builder app bot from the supplied token, requires one Code-Generator trailer and no Co-Authored-By line on every new commit, rejects a commit authored by any other identity, requires the OSF-Doctor-Pass marker and stops without pushing when it is missing, and pushes once with the token passed only as an HTTP authorization header on that one push. The builder process never holds the app private key or the code-host token.
 
 The command records the round and final outcome in the journal. Every stop reason is named. One invocation does not wait for checks and review; the workflow triggers the next round, and the round count is checked against the journal and the head commit marker.
 
@@ -128,7 +128,7 @@ The command never lets the builder merge, approve or force-push. It also never e
 
 osf has no adopt command today. An adopter copies the workflow files and pins the factory SHA by hand. [Adoption](../adoption.md) covers the builder and verifier apps. It does not cover the workflow files. Re-running adoption therefore does not update pr-doctor.yml, the plan command, or the pinned SHA. The gap is recorded as a follow-up in [the open questions](open-questions.md).
 
-The follow-up is an adopt or sync command that owns the workflow file, its input names, the pinned factory SHA and the command version. It must be idempotent and must show a diff before it writes. Until then, docs/development.md lists the manual steps, and the input names and meanings in this page are the stable contract. A change to an input name or meaning is a breaking change.
+The follow-up is an adopt or sync command that owns the workflow file, its input names, the pinned factory SHA and the command version. It must be idempotent and must show a diff before it writes. Until then, docs/development.md lists the manual steps, and the input names and meanings in this page are the stable contract. A change to an input name or meaning is a breaking change. Adding the required OSF-Doctor-Pass marker is a breaking change for existing callers that relied on osf rewriting the builder commit; a missing marker now stops the round without pushing.
 
 ## Next slice
 
