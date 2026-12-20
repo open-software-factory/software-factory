@@ -71,7 +71,10 @@ fn only_the_run_job_mints_the_builder_token_and_holds_the_secret() {
 fn the_trigger_job_has_the_self_trigger_marker_and_actor_skip() {
     let text = workflow_text();
     let trigger = job_body(&text, "trigger");
-    assert!(trigger.contains("OSF-Doctor-Pass"), "{trigger}");
+    assert!(
+        trigger.contains("contents/pass?ref=osf-doctor-$pr"),
+        "{trigger}"
+    );
     assert!(trigger.contains("\"[bot]\""), "{trigger}");
     assert!(trigger.contains("workflow_run"), "{trigger}");
     assert!(trigger.contains("schedule"), "{trigger}");
@@ -93,7 +96,7 @@ fn the_run_job_uses_the_stable_inputs_and_the_head_worktree() {
     assert!(run.contains("--worktree /pr"), "{run}");
     assert!(run.contains("--config-root /base"), "{run}");
     assert!(run.contains("docker run --rm"), "{run}");
-    assert!(run.contains("${{ inputs.devcontainer-image }}"), "{run}");
+    assert!(run.contains("inputs.devcontainer-image ||"), "{run}");
     assert!(run.contains("repository: ${{ matrix.head_repo }}"), "{run}");
     assert!(run.contains("ref: ${{ matrix.head_sha }}"), "{run}");
     assert!(run.contains("persist-credentials: false"), "{run}");
