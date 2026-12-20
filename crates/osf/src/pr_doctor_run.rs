@@ -366,6 +366,10 @@ impl DoctorCheck for OsfVerify {
             .env_remove("OSF_BUILDER_TOKEN")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
+            .env_remove("DEEPSEEK_API_KEY")
+            .env_remove("CODEX_API_KEY")
+            .env_remove("OPENCODE_API_KEY")
+            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
             .output()
             .map_err(|e| format!("cannot run osf verify: {e}"))?;
         let _ = crate::git::worktree_remove(worktree, &temp);
@@ -632,6 +636,15 @@ fn finish(req: &RunRequest<'_>, data: OutcomeData) -> Result<RunReport, DoctorEr
     })
 }
 
+fn parse_doctor_pass(message: &str) -> Option<u32> {
+    message
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix(DOCTOR_PASS_TRAILER))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .filter_map(|value| value.parse::<u32>().ok())
+        .max()
+}
+
 fn build_prompt(
     repo: &str,
     pr: &str,
@@ -879,7 +892,17 @@ pub fn run(req: &RunRequest<'_>, clients: &RunClients<'_>) -> Result<RunReport, 
         );
     }
 
-    let previous_rounds = view.max_round.max(req.prior_rounds);
+    let marker_round = if req.prior_rounds == 0 {
+        clients
+            .worktree_ops
+            .head_message(req.worktree)
+            .ok()
+            .and_then(|message| parse_doctor_pass(&message))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let previous_rounds = view.max_round.max(req.prior_rounds).max(marker_round);
     if previous_rounds >= req.max_rounds {
         return simple_outcome(
             req,

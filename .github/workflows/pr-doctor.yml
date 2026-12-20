@@ -216,6 +216,10 @@ jobs:
                 return
               fi
               pass=$(gh api "repos/$repo/contents/pass?ref=osf-doctor-$pr" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
+              if [ -z "$pass" ]; then
+                message=$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.message')
+                pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
+              fi
               if [ -n "$pass" ] && [ "$pass" -ge "$MAX_PASSES" ]; then
                 echo "pr-doctor: skipping pull request $pr: head commit records doctor pass $pass, at the pass cap $MAX_PASSES" >&2
                 return
@@ -414,6 +418,10 @@ jobs:
           chmod -R a+rwX osf-state osf-home
           printf '[safe]\n\tdirectory = /pr\n\tdirectory = /base\n' > osf-home/.gitconfig
           stored_pass=$(gh api "repos/${{ github.repository }}/contents/pass?ref=osf-doctor-$PR_NUMBER" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
+          if [ -z "$stored_pass" ]; then
+            message=$(git -C "${{ github.workspace }}/pr" log -1 --format=%B)
+            stored_pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
+          fi
           prior_rounds=${stored_pass:-0}
           docker run --rm \
             --user "$(id -u):$(id -g)" \

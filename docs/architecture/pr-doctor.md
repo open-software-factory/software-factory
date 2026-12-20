@@ -132,4 +132,4 @@ The follow-up is an adopt or sync command that owns the workflow file, its input
 
 ## Next slice
 
-The remaining work is: a live end-to-end run with a real builder agent and token path (not claimed by this repository's tests); the token and cost cap; the no-progress stop that compares blockers across rounds; the human stop label; the allow-forks input with a scoped builder token; the required-check filter; and stopping a waiting round when an upstream workflow succeeds.
+The remaining work is: a live end-to-end run with a real builder agent and token path (not claimed by this repository's tests); persisting the journal state between CI jobs; the token and cost cap; the no-progress stop that compares blockers across rounds; the human stop label; the allow-forks input with a scoped builder token; the required-check filter; and stopping a waiting round when an upstream workflow succeeds.
