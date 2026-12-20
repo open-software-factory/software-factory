@@ -293,8 +293,8 @@ impl DoctorCheck for OsfVerify {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let temp =
-            std::env::temp_dir().join(format!("osf-doctor-check-{}-{nanos}", std::process::id()));
+        let temp = std::env::temp_dir() // osf: temp-dir allowed, removed after this check
+            .join(format!("osf-doctor-check-{}-{nanos}", std::process::id()));
         let add = Command::new("git")
             .current_dir(worktree)
             .args([
