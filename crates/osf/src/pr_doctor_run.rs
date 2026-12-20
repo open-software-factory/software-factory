@@ -1924,7 +1924,7 @@ mod tests {
             "{}",
             report.stop_reason
         );
-        assert!(worktree.state.lock().expect("lock").pushes.is_empty());
+        assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 0);
     }
 
     #[test]
@@ -1955,7 +1955,7 @@ mod tests {
             "{}",
             report.stop_reason
         );
-        assert!(worktree.state.lock().expect("lock").pushes.is_empty());
+        assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 0);
     }
 
     #[test]
