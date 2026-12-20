@@ -352,24 +352,18 @@ impl DoctorCheck for OsfVerify {
         if !add.success() {
             return Err("cannot create the check worktree".to_string());
         }
-        for name in ["osf.toml", ".osf", ".moon", "moon.yml"] {
-            let src = self.config_root.join(name);
-            let dst = temp.join(name);
-            if src.exists() {
-                if let Err(error) = copy_tree(&src, &dst) {
-                    let _ = Command::new("git")
-                        .current_dir(worktree)
-                        .args([
-                            "worktree",
-                            "remove",
-                            "--force",
-                            temp.to_string_lossy().as_ref(),
-                        ])
-                        .output();
-                    let _ = std::fs::remove_dir_all(&temp);
-                    return Err(format!("cannot copy the base {name}: {error}"));
-                }
-            }
+        if let Err(error) = copy_base_config(&self.config_root, &temp) {
+            let _ = Command::new("git")
+                .current_dir(worktree)
+                .args([
+                    "worktree",
+                    "remove",
+                    "--force",
+                    temp.to_string_lossy().as_ref(),
+                ])
+                .output();
+            let _ = std::fs::remove_dir_all(&temp);
+            return Err(error);
         }
         let _ = std::fs::create_dir_all(temp.join(".osf/out"));
         let output = Command::new(exe)
@@ -2023,7 +2017,7 @@ mod tests {
     }
 
     #[test]
-    fn the_base_config_overwrites_the_head_configuration() {
+    fn the_base_config_overwrites_the_head_configuration() -> std::io::Result<()> {
         let root = std::env::temp_dir() // osf: temp-dir allowed, removed after this test
             .join(format!(
                 "osf-doctor-config-test-{}-{}",
@@ -2034,34 +2028,26 @@ mod tests {
             ));
         let base = root.join("base");
         let head = root.join("head");
-        std::fs::create_dir_all(base.join(".osf")).unwrap();
-        std::fs::create_dir_all(head.join(".osf")).unwrap();
-        std::fs::write(base.join("osf.toml"), "base").unwrap();
-        std::fs::write(base.join(".osf/moon.yml"), "base").unwrap();
-        std::fs::write(base.join("moon.yml"), "base").unwrap();
-        std::fs::write(head.join("osf.toml"), "head").unwrap();
-        std::fs::write(head.join(".osf/moon.yml"), "head").unwrap();
-        std::fs::write(head.join("moon.yml"), "head").unwrap();
-        std::fs::write(head.join(".osf/extra"), "head").unwrap();
-        copy_base_config(&base, &head).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(head.join("osf.toml")).unwrap(),
-            "base"
-        );
-        assert_eq!(
-            std::fs::read_to_string(head.join(".osf/moon.yml")).unwrap(),
-            "base"
-        );
-        assert_eq!(
-            std::fs::read_to_string(head.join("moon.yml")).unwrap(),
-            "base"
-        );
+        std::fs::create_dir_all(base.join(".osf"))?;
+        std::fs::create_dir_all(head.join(".osf"))?;
+        std::fs::write(base.join("osf.toml"), "base")?;
+        std::fs::write(base.join(".osf/moon.yml"), "base")?;
+        std::fs::write(base.join("moon.yml"), "base")?;
+        std::fs::write(head.join("osf.toml"), "head")?;
+        std::fs::write(head.join(".osf/moon.yml"), "head")?;
+        std::fs::write(head.join("moon.yml"), "head")?;
+        std::fs::write(head.join(".osf/extra"), "head")?;
+        copy_base_config(&base, &head).map_err(std::io::Error::other)?;
+        assert_eq!(std::fs::read_to_string(head.join("osf.toml"))?, "base");
+        assert_eq!(std::fs::read_to_string(head.join(".osf/moon.yml"))?, "base");
+        assert_eq!(std::fs::read_to_string(head.join("moon.yml"))?, "base");
         assert!(!head.join(".osf/extra").exists());
-        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
-    fn a_missing_base_osf_toml_is_an_error() {
+    fn a_missing_base_osf_toml_is_an_error() -> std::io::Result<()> {
         let root = std::env::temp_dir() // osf: temp-dir allowed, removed after this test
             .join(format!(
                 "osf-doctor-config-missing-{}-{}",
@@ -2072,9 +2058,10 @@ mod tests {
             ));
         let base = root.join("base");
         let head = root.join("head");
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::create_dir_all(&head).unwrap();
+        std::fs::create_dir_all(&base)?;
+        std::fs::create_dir_all(&head)?;
         assert!(copy_base_config(&base, &head).is_err());
-        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 }
