@@ -47,11 +47,17 @@ exit 0
     )
     .expect("script writes");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    for name in ["OSF_BUILDER_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
+        std::env::set_var(name, "must-not-leak");
+    }
     let result = OsfVerify {
         config_root: base.clone(),
         exe: Some(script),
     }
     .run(&repo.dir, "main");
+    for name in ["OSF_BUILDER_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
+        std::env::remove_var(name);
+    }
     assert!(result.is_ok(), "{result:?}");
     let _ = std::fs::remove_dir_all(&base);
 }

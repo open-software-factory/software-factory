@@ -1711,6 +1711,7 @@ fn pr_doctor_run_cmd(args: &PrDoctorRunArgs) -> ExitCode {
         worktree_ops: &pr_doctor::run::GitWorktree,
         check: &pr_doctor::run::OsfVerify {
             config_root: config_root.clone(),
+            exe: None,
         },
         builder_token: token.as_deref(),
     };
