@@ -17,7 +17,7 @@ slice covers and what it leaves out.
 | `osf adopt` | Inspect the repository. Write every selected component that is missing or out of date. Write the manifest. |
 | `osf adopt check` | Read only. Report missing, outdated, unmanaged and unknown components. Exit non-zero on drift. |
 | `osf adopt --dry-run` | Print the plan and write nothing. |
-| `osf adopt --component hooks,review-caller` | Act on the named components only. |
+| `osf adopt --component hooks,review-caller,pr-doctor-caller` | Act on the named components only. |
 | `osf adopt --factory <ref>` | Pin the factory ref named in the manifest and in every generated file. |
 | `osf adopt --force` | Replace a file that has no osf marker. |
 
@@ -27,10 +27,10 @@ to the ref recorded in the manifest, so a check does not move the pin.
 `--factory` overrides both defaults.
 
 `--factory` accepts a git ref. A commit SHA is the normal value. A branch
-name or tag is a valid git ref. The review caller needs a full
-40-character commit SHA, because GitHub pins a reusable workflow by SHA. When
-the ref is not a full SHA, the review caller becomes a reported gap. The
-command writes no invalid workflow.
+name or tag is a valid git ref. The review caller and the PR Doctor caller need
+a full 40-character commit SHA, because GitHub pins a reusable workflow by SHA.
+When the ref is not a full SHA, each caller becomes a reported gap. The command
+writes no invalid workflow.
 
 The command prints one line per component and one line per file. A dry run
 says `would create` or `would update`. A refused run says
@@ -59,6 +59,10 @@ version = 2
 [components.review-caller]
 files = [".github/workflows/osf-review.yml"]
 version = 1
+
+[components.pr-doctor-caller]
+files = [".github/workflows/osf-pr-doctor.yml"]
+version = 1
 ```
 
 The ref in `[adoption]` is one pin for the whole adoption. A run that changes
@@ -81,7 +85,7 @@ replaces an unreadable manifest with a guessed one.
 
 ## Components
 
-A component is a named set of managed files. The first slice implements two.
+A component is a named set of managed files. The first slice implements three.
 The rest are named here so the list has one home.
 
 | Component id | Files | First slice |
@@ -90,7 +94,7 @@ The rest are named here so the list has one home.
 | `osf-config` | `osf.toml` and its default settings | Not yet |
 | `hooks` | `docs/osf-adoption.md` and `scripts/install-osf-hooks.sh` | Implemented |
 | `review-caller` | `.github/workflows/osf-review.yml` | Implemented |
-| `pr-doctor-caller` | The PR Doctor caller workflow | Not yet |
+| `pr-doctor-caller` | `.github/workflows/osf-pr-doctor.yml` | Implemented |
 | `language-tasks` | The language-specific moon tasks | Gap only |
 
 The `language-tasks` component is a gap in this slice. It detects a language

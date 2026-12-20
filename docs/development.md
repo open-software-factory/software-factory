@@ -1193,10 +1193,18 @@ devcontainer image from the devcontainer-image input. The builder process
 receives neither the app private key nor the code-host token. A live run with
 a real builder has not been verified in this repository's tests.
 
-Adopters copy `pr-doctor.yml` and pin the factory SHA by hand. osf has no adopt
-or sync command yet. Re-running adoption therefore does not update the workflow
-or the command. `docs/architecture/pr-doctor.md` records the gap and the
-follow-up.
+An adopter runs `osf adopt --component pr-doctor-caller --factory <full SHA>`
+to write `.github/workflows/osf-pr-doctor.yml`, a caller pinned to the factory
+SHA that invokes `.github/workflows/pr-doctor.yml`. The caller passes only
+`OSF_BUILDER_APP_PRIVATE_KEY` and `OSF_BUILDER_PROVIDER_CREDENTIAL`, and reads
+the `OSF_BUILDER_APP_ID` repository variable plus the optional
+`OSF_PR_DOCTOR_MAX_PASSES`, `OSF_PR_DOCTOR_RUNS_ON` and
+`OSF_PR_DOCTOR_DEVCONTAINER_IMAGE` variables. A pin that is not a full commit
+SHA is reported as a gap and the caller is not written. The caller can push one
+repair commit per round to a pull request's head branch and write the pass file
+on the orphan `osf-doctor-<number>` branch, and it never merges, approves,
+force-pushes or edits human comments. The review check is a separate
+`review-caller` component.
 
 ## The adoption mode
 

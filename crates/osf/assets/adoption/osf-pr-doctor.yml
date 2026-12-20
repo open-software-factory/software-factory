@@ -1,0 +1,49 @@
+# Managed by `osf adopt`. Text outside the osf:pr-doctor-caller markers
+# belongs to this repository and is never overwritten.
+# osf:pr-doctor-caller:start version={{VERSION}} ref={{FACTORY_REF}}
+name: osf pr doctor
+
+# Runs the factory PR Doctor for this repository. It plans and repairs blocked
+# pull requests and pushes a repair commit with a short-lived builder app
+# token. It never merges, approves or force-pushes. Read
+# docs/architecture/pr-doctor.md for the safeguards.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_run:
+    workflows: [CI, review, osf review]
+    types: [completed]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The pull request number to plan.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  pr-doctor:
+    permissions:
+      contents: read
+      packages: read
+      issues: read
+      pull-requests: read
+      checks: read
+    uses: open-software-factory/software-factory/.github/workflows/pr-doctor.yml@{{FACTORY_REF}}
+    secrets:
+      OSF_BUILDER_APP_PRIVATE_KEY: ${{ secrets.OSF_BUILDER_APP_PRIVATE_KEY }}
+      OSF_BUILDER_PROVIDER_CREDENTIAL: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}
+    with:
+      factory-repository: open-software-factory/software-factory
+      factory-ref: "{{FACTORY_REF}}"
+      builder-app-id: ${{ vars.OSF_BUILDER_APP_ID }}
+      max-passes: ${{ fromJSON(vars.OSF_PR_DOCTOR_MAX_PASSES || '3') }}
+      runs-on: ${{ vars.OSF_PR_DOCTOR_RUNS_ON || '"ubuntu-latest"' }}
+      devcontainer-image: ${{ vars.OSF_PR_DOCTOR_DEVCONTAINER_IMAGE || '' }}
+# osf:pr-doctor-caller:end
