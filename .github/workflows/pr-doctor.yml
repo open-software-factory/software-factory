@@ -43,6 +43,11 @@ on:
         type: string
         required: false
         default: '"ubuntu-latest"'
+      devcontainer-image:
+        description: The pinned devcontainer image that runs the builder and the adopter's pre-push checks.
+        type: string
+        required: false
+        default: ghcr.io/open-software-factory/devcontainer@sha256:bb1d03e038d6c6290d9ab3cd5f82fe44276938cde4ddd3137bc56b01405ebd68
     secrets:
       OSF_BUILDER_APP_PRIVATE_KEY:
         description: The private key of the builder app. Only the write job reads it.
@@ -199,7 +204,7 @@ jobs:
           else
             add_pr() {
               local pr="$1"
-              local info head_sha state draft fork mergeable message pass
+              local info head_sha state draft fork mergeable pass
               info=$(gh api "repos/$repo/pulls/$pr" --jq '{pr: .number, head_sha: .head.sha, head_ref: .head.ref, head_repo: .head.repo.full_name, base_sha: .base.sha, fork: (.head.repo.full_name != .base.repo.full_name), state: .state, draft: .draft, mergeable: .mergeable}')
               mergeable=$(gh pr view "$pr" --repo "$repo" --json mergeable --jq .mergeable)
               head_sha=$(printf '%s' "$info" | jq -r '.head_sha')
@@ -210,8 +215,11 @@ jobs:
                 echo "pr-doctor: skipping pull request $pr: state=$state draft=$draft fork=$fork" >&2
                 return
               fi
-              message=$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.message')
-              pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
+              pass=$(gh api "repos/$repo/contents/pass?ref=osf-doctor-$pr" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
+              if [ -z "$pass" ]; then
+                message=$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.message')
+                pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
+              fi
               if [ -n "$pass" ] && [ "$pass" -ge "$MAX_PASSES" ]; then
                 echo "pr-doctor: skipping pull request $pr: head commit records doctor pass $pass, at the pass cap $MAX_PASSES" >&2
                 return
@@ -300,6 +308,7 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
     permissions:
       contents: read
+      packages: read
       pull-requests: read
       checks: read
       issues: read
@@ -332,6 +341,8 @@ jobs:
             opencode.ai:443
             api.opencode.ai:443
             models.opencode.ai:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
 
       - name: Require the Linux runner with the Rust toolchain this workflow assumes
         if: runner.os != 'Linux'
@@ -349,7 +360,7 @@ jobs:
           repository: ${{ github.repository }}
           ref: ${{ matrix.base_sha }}
           path: base
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check out the pull request head worktree
@@ -358,7 +369,7 @@ jobs:
           repository: ${{ matrix.head_repo }}
           ref: ${{ matrix.head_sha }}
           path: pr
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Fetch the built osf
@@ -381,7 +392,11 @@ jobs:
       # builder in the head worktree, validates the commits, pushes at most
       # once with the builder token, and journals the outcome. It never
       # merges, approves, force-pushes or edits a human comment.
+      - name: Log in to ghcr.io to pull the devcontainer image
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
       - name: Run one PR Doctor repair round
+        id: doctor
         env:
           GH_TOKEN: ${{ github.token }}
           OSF_BUILDER_TOKEN: ${{ steps.builder-token.outputs.token }}
@@ -399,13 +414,57 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x osf-bin/osf
-          mkdir -p osf-state
-          ./osf-bin/osf pr doctor run \
-            --repo "${{ github.repository }}" \
-            --pr "$PR_NUMBER" \
-            --max-rounds "${{ inputs.max-passes == null && 3 || inputs.max-passes }}" \
-            --worktree "${{ github.workspace }}/pr" \
-            --config-root "${{ github.workspace }}/base"
+          mkdir -p osf-state osf-home
+          chmod -R a+rwX osf-state osf-home
+          printf '[safe]\n\tdirectory = /pr\n\tdirectory = /base\n' > osf-home/.gitconfig
+          stored_pass=$(gh api "repos/${{ github.repository }}/contents/pass?ref=osf-doctor-$PR_NUMBER" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
+          if [ -z "$stored_pass" ]; then
+            message=$(git -C "${{ github.workspace }}/pr" log -1 --format=%B)
+            stored_pass=$(printf '%s\n' "$message" | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
+          fi
+          prior_rounds=${stored_pass:-0}
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "${{ github.workspace }}/osf-bin:/osf-bin:ro" \
+            -v "${{ github.workspace }}/base:/base:ro" \
+            -v "${{ github.workspace }}/pr:/pr" \
+            -v "${{ github.workspace }}/osf-state:/osf-state" \
+            -v "${{ github.workspace }}/osf-home:/osf-home" \
+            -w /pr \
+            -e HOME=/osf-home \
+            -e OSF_STATE_DIR=/osf-state \
+            -e GH_TOKEN -e OSF_BUILDER_TOKEN -e OSF_BUILDER_IDENTITY -e PR_NUMBER \
+            -e DEEPSEEK_API_KEY -e CODEX_API_KEY -e OPENCODE_API_KEY -e CLAUDE_CODE_OAUTH_TOKEN \
+            "${{ inputs.devcontainer-image || 'ghcr.io/open-software-factory/devcontainer@sha256:bb1d03e038d6c6290d9ab3cd5f82fe44276938cde4ddd3137bc56b01405ebd68' }}" \
+            /osf-bin/osf pr doctor run \
+              --repo "${{ github.repository }}" \
+              --pr "$PR_NUMBER" \
+              --max-rounds "${{ inputs.max-passes == null && 3 || inputs.max-passes }}" \
+              --prior-rounds "$prior_rounds" \
+              --worktree /pr \
+              --config-root /base
+
+      - name: Record the pass count on the doctor state branch
+        if: success()
+        env:
+          GH_TOKEN: ${{ steps.builder-token.outputs.token }}
+          PR_NUMBER: ${{ matrix.pr }}
+        run: |
+          set -euo pipefail
+          pass=$(git -C "${{ github.workspace }}/pr" log -1 --format=%B | sed -n 's/^OSF-Doctor-Pass:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1)
+          if [ -z "$pass" ]; then exit 0; fi
+          branch="osf-doctor-$PR_NUMBER"
+          repo="${{ github.repository }}"
+          if ! gh api "repos/$repo/git/ref/heads/$branch" >/dev/null 2>&1; then
+            gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=${{ matrix.head_sha }}" >/dev/null
+          fi
+          file_sha=$(gh api "repos/$repo/contents/pass?ref=$branch" --jq .sha 2>/dev/null || true)
+          content=$(printf '%s' "$pass" | base64 -w0)
+          if [ -n "$file_sha" ]; then
+            gh api -X PUT "repos/$repo/contents/pass" -f message="Record doctor pass $pass" -f content="$content" -f branch="$branch" -f sha="$file_sha" >/dev/null
+          else
+            gh api -X PUT "repos/$repo/contents/pass" -f message="Record doctor pass $pass" -f content="$content" -f branch="$branch" >/dev/null
+          fi
 
   sweep:
     name: pr doctor conflict sweep

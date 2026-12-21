@@ -71,7 +71,10 @@ fn only_the_run_job_mints_the_builder_token_and_holds_the_secret() {
 fn the_trigger_job_has_the_self_trigger_marker_and_actor_skip() {
     let text = workflow_text();
     let trigger = job_body(&text, "trigger");
-    assert!(trigger.contains("OSF-Doctor-Pass"), "{trigger}");
+    assert!(
+        trigger.contains("contents/pass?ref=osf-doctor-$pr"),
+        "{trigger}"
+    );
     assert!(trigger.contains("\"[bot]\""), "{trigger}");
     assert!(trigger.contains("workflow_run"), "{trigger}");
     assert!(trigger.contains("schedule"), "{trigger}");
@@ -90,14 +93,10 @@ fn the_run_job_uses_the_stable_inputs_and_the_head_worktree() {
         run.contains("--max-rounds \"${{ inputs.max-passes == null && 3 || inputs.max-passes }}\""),
         "{run}"
     );
-    assert!(
-        run.contains("--worktree \"${{ github.workspace }}/pr\""),
-        "{run}"
-    );
-    assert!(
-        run.contains("--config-root \"${{ github.workspace }}/base\""),
-        "{run}"
-    );
+    assert!(run.contains("--worktree /pr"), "{run}");
+    assert!(run.contains("--config-root /base"), "{run}");
+    assert!(run.contains("docker run --rm"), "{run}");
+    assert!(run.contains("inputs.devcontainer-image ||"), "{run}");
     assert!(run.contains("repository: ${{ matrix.head_repo }}"), "{run}");
     assert!(run.contains("ref: ${{ matrix.head_sha }}"), "{run}");
     assert!(run.contains("persist-credentials: false"), "{run}");
@@ -161,4 +160,21 @@ fn every_job_starts_with_harden_runner_and_every_action_is_pinned() {
         let sha: String = at.chars().take_while(char::is_ascii_hexdigit).collect();
         assert_eq!(sha.len(), 40, "pin by full commit SHA: {line}");
     }
+}
+#[test]
+fn the_pass_store_is_a_bot_branch_and_the_run_job_can_pull_the_image() {
+    let text = workflow_text();
+    assert!(text.contains("osf-doctor-$PR_NUMBER"));
+    assert!(text.contains("repos/$repo/contents/pass?ref=osf-doctor-$pr"));
+    assert!(text.contains("stored_pass"));
+    assert!(text.contains("Record the pass count on the doctor state branch"));
+    let run = job_body(&text, "run");
+    assert!(run.contains("ghcr.io:443"));
+    assert!(run.contains("pkg-containers.githubusercontent.com:443"));
+    assert!(run.contains("docker login ghcr.io"));
+    assert!(
+        run.contains("contents/pass?ref=osf-doctor-$PR_NUMBER"),
+        "{run}"
+    );
+    assert!(run.contains("--prior-rounds \"$prior_rounds\""), "{run}");
 }

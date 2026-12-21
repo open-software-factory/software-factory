@@ -166,7 +166,14 @@ fn run_with_index(
     let stderr = String::from_utf8_lossy(&output.stderr);
     Err(GitError(format!(
         "git {} failed: {}",
-        args.join(" "),
+        args.iter()
+            .map(|arg| if arg.starts_with("http.extraheader=") {
+                "http.extraheader=<redacted>"
+            } else {
+                arg
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
         stderr.trim()
     )))
 }
@@ -343,36 +350,56 @@ pub fn head_message(dir: &Path) -> Result<String, GitError> {
     run_text(dir, &["log", "-1", "--format=%B", "HEAD"])
 }
 
-/// Replaces `HEAD`'s message, keeping its author and tree, for adding the
-/// doctor pass trailer before the one push.
+/// Creates a detached worktree at `path` from `HEAD`.
 ///
 /// # Errors
-/// Returns an error if the temporary message file cannot be written, or git
-/// cannot amend the commit.
-pub fn amend_head_message(dir: &Path, message: &str) -> Result<(), GitError> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let path = std::env::temp_dir() // osf: temp-dir allowed, removed before this returns
-        .join(format!("osf-commit-msg-{}-{nanos}.txt", std::process::id()));
-    std::fs::write(&path, message)
-        .map_err(|e| GitError(format!("cannot write {}: {e}", path.display())))?;
-    let path_text = path.to_string_lossy().into_owned();
-    let result = run(
+/// Returns an error if git cannot create the worktree.
+pub fn worktree_add(dir: &Path, path: &Path) -> Result<(), GitError> {
+    run(
         dir,
         &[
-            "-c",
-            "core.hooksPath=/dev/null",
-            "commit",
-            "--amend",
-            "--quiet",
-            "-F",
-            &path_text,
+            "worktree",
+            "add",
+            "--detach",
+            path.to_string_lossy().as_ref(),
+            "HEAD",
         ],
-    );
-    result.map(|_| ())?;
-    let _ = std::fs::remove_file(&path);
-    Ok(())
+    )
+    .map(|_| ())
+}
+
+/// Removes a linked worktree at `path`.
+///
+/// # Errors
+/// Returns an error if git cannot remove the worktree.
+pub fn worktree_remove(dir: &Path, path: &Path) -> Result<(), GitError> {
+    run(
+        dir,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            path.to_string_lossy().as_ref(),
+        ],
+    )
+    .map(|_| ())
+}
+
+/// Fetches `refspec` from `remote` into `FETCH_HEAD`.
+///
+/// # Errors
+/// Returns an error if git cannot fetch.
+pub fn fetch_ref(dir: &Path, remote: &Path, refspec: &str) -> Result<(), GitError> {
+    run(
+        dir,
+        &[
+            "fetch",
+            "--no-tags",
+            remote.to_string_lossy().as_ref(),
+            refspec,
+        ],
+    )
+    .map(|_| ())
 }
 
 /// Pushes `refspec` to `remote` in `dir` with `token` passed only as an
@@ -390,21 +417,15 @@ pub fn push_with_token(
 ) -> Result<(), GitError> {
     let credential = crate::assets::base64_encode(&format!("x-access-token:{token}"));
     let header = format!("http.extraheader=AUTHORIZATION: basic {credential}");
-    run(
-        dir,
-        &[
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            &header,
-            "push",
-            "--quiet",
-            remote,
-            refspec,
-        ],
-    )
-    .map(|_| ())
-    .map_err(|_| GitError("git push failed".to_string()))
+    let args = push_args(&header, remote, refspec);
+    run(dir, &args)
+        .map(|_| ())
+        .map_err(|_| GitError("git push failed".to_string()))
+}
+
+/// The one push command's arguments. It sets no hooks path and no no-verify flag.
+fn push_args<'a>(header: &'a str, remote: &'a str, refspec: &'a str) -> Vec<&'a str> {
+    vec!["-c", header, "push", "--quiet", remote, refspec]
 }
 
 /// Paths staged for commit: added, copied, modified or renamed. A deleted
@@ -1113,6 +1134,33 @@ mod tests {
     }
 
     #[test]
+    fn push_with_token_leaves_the_repository_hooks_in_force() {
+        let args = push_args(
+            "http.extraheader=AUTHORIZATION: basic eA==",
+            "origin",
+            "HEAD:refs/heads/test",
+        );
+        assert_eq!(
+            args,
+            vec![
+                "-c",
+                "http.extraheader=AUTHORIZATION: basic eA==",
+                "push",
+                "--quiet",
+                "origin",
+                "HEAD:refs/heads/test",
+            ],
+            "{args:?}"
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.contains("hooksPath") || *arg == "--no-verify"),
+            "{args:?}"
+        );
+    }
+
+    #[test]
     fn the_three_common_remote_shapes_parse_the_same_way() {
         for url in [
             "https://github.com/acme/tools.git",
@@ -1554,5 +1602,22 @@ mod tests {
             .display_path(),
             "new.rs"
         );
+    }
+
+    #[test]
+    fn a_git_error_redacts_an_extraheader_argument() {
+        let dir = std::env::temp_dir(); // osf: temp-dir allowed, read by git only
+        let err = run(
+            &dir,
+            &[
+                "-c",
+                "http.extraheader=AUTHORIZATION: basic secret-token",
+                "status",
+                "--definitely-not-a-git-option",
+            ],
+        )
+        .expect_err("the invalid option fails");
+        assert!(!format!("{err:?}").contains("secret-token"));
+        assert!(format!("{err:?}").contains("http.extraheader=<redacted>"));
     }
 }
