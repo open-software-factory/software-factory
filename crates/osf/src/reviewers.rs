@@ -443,7 +443,7 @@ impl RunHome {
                 continue;
             }
             let copied = match real_home {
-                Some(real) => copy_login(&real.join(rel_path), &self.path.join(rel_path))
+                Some(real) => copy_path(&real.join(rel_path), &self.path.join(rel_path))
                     .map_err(|e| format!("cannot copy login path \"{rel}\": {e}"))?,
                 None => false,
             };
@@ -470,7 +470,7 @@ pub(crate) fn real_home() -> Option<PathBuf> {
 
 /// Copies the file or directory at `source` to `dest`, and says whether
 /// `source` existed. A symbolic link inside a directory is not followed.
-fn copy_login(source: &Path, dest: &Path) -> std::io::Result<bool> {
+pub(crate) fn copy_path(source: &Path, dest: &Path) -> std::io::Result<bool> {
     let meta = match std::fs::metadata(source) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),

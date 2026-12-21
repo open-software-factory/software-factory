@@ -49,7 +49,13 @@ fn only_the_run_job_mints_the_builder_token_and_holds_the_secret() {
         "{run}"
     );
     assert!(
-        run.contains("private-key: ${{ secrets.OSF_BUILDER_APP_PRIVATE_KEY }}"),
+        run.contains(
+            "private-key: ${{ secrets.OSF_BUILDER_APP_PRIVATE_KEY || secrets.BUILDER_APP_PRIVATE_KEY }}"
+        ),
+        "{run}"
+    );
+    assert!(
+        run.contains("DEEPSEEK_API_KEY: ${{ secrets.OSF_BUILDER_PROVIDER_CREDENTIAL }}"),
         "{run}"
     );
     assert!(run.contains("permission-contents: write"), "{run}");
@@ -68,14 +74,15 @@ fn only_the_run_job_mints_the_builder_token_and_holds_the_secret() {
 }
 
 #[test]
-fn the_trigger_job_has_the_self_trigger_marker_and_actor_skip() {
+fn the_trigger_job_has_the_self_trigger_marker_and_pass_cap() {
     let text = workflow_text();
     let trigger = job_body(&text, "trigger");
     assert!(
         trigger.contains("contents/pass?ref=osf-doctor-$pr"),
         "{trigger}"
     );
-    assert!(trigger.contains("\"[bot]\""), "{trigger}");
+    assert!(!trigger.contains("WORKFLOW_RUN_ACTOR"), "{trigger}");
+    assert!(!trigger.contains("\"[bot]\""), "{trigger}");
     assert!(trigger.contains("workflow_run"), "{trigger}");
     assert!(trigger.contains("schedule"), "{trigger}");
     assert!(trigger.contains("workflow_dispatch"), "{trigger}");
@@ -166,15 +173,15 @@ fn the_pass_store_is_a_bot_branch_and_the_run_job_can_pull_the_image() {
     let text = workflow_text();
     assert!(text.contains("osf-doctor-$PR_NUMBER"));
     assert!(text.contains("repos/$repo/contents/pass?ref=osf-doctor-$pr"));
-    assert!(text.contains("stored_pass"));
+    assert!(text.contains("{pass: $pass}"));
     assert!(text.contains("Record the pass count on the doctor state branch"));
+    assert!(text.contains("parents:[]"));
+    assert!(!text.contains("sha=${{ matrix.head_sha }}"));
     let run = job_body(&text, "run");
     assert!(run.contains("ghcr.io:443"));
     assert!(run.contains("pkg-containers.githubusercontent.com:443"));
     assert!(run.contains("docker login ghcr.io"));
-    assert!(
-        run.contains("contents/pass?ref=osf-doctor-$PR_NUMBER"),
-        "{run}"
-    );
+    assert!(run.contains("PRIOR_ROUNDS: ${{ matrix.pass }}"), "{run}");
+    assert!(run.contains("prior_rounds=\"${PRIOR_ROUNDS:-0}\""), "{run}");
     assert!(run.contains("--prior-rounds \"$prior_rounds\""), "{run}");
 }

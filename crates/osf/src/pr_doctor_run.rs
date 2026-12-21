@@ -294,22 +294,6 @@ pub struct OsfVerify {
     pub exe: Option<PathBuf>,
 }
 
-fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if src.is_dir() {
-        std::fs::create_dir_all(dst)?;
-        for entry in std::fs::read_dir(src)? {
-            let entry = entry?;
-            copy_tree(&entry.path(), &dst.join(entry.file_name()))?;
-        }
-    } else {
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(src, dst)?;
-    }
-    Ok(())
-}
-
 /// Replaces the head configuration with the base configuration in a check worktree.
 fn copy_base_config(config_root: &Path, worktree: &Path) -> Result<(), String> {
     if !config_root.join("osf.toml").is_file() {
@@ -329,7 +313,7 @@ fn copy_base_config(config_root: &Path, worktree: &Path) -> Result<(), String> {
                 .map_err(|error| format!("cannot clear the head {name}: {error}"))?;
         }
         if src.exists() {
-            copy_tree(&src, &dst)
+            crate::reviewers::copy_path(&src, &dst)
                 .map_err(|error| format!("cannot copy the base {name}: {error}"))?;
         }
     }
@@ -360,18 +344,18 @@ impl DoctorCheck for OsfVerify {
             return Err(format!("cannot fetch the base ref: {error}"));
         }
         let _ = std::fs::create_dir_all(temp.join(".osf/out"));
-        let output = match Command::new(exe)
-            .current_dir(&temp)
-            .args(["verify", "--checkpoint", "pre-push", "--base", "FETCH_HEAD"])
-            .env_remove("OSF_BUILDER_TOKEN")
-            .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("DEEPSEEK_API_KEY")
-            .env_remove("CODEX_API_KEY")
-            .env_remove("OPENCODE_API_KEY")
-            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
-            .output()
-        {
+        let mut verify = Command::new(exe);
+        verify.current_dir(&temp).args([
+            "verify",
+            "--checkpoint",
+            "pre-push",
+            "--base",
+            "FETCH_HEAD",
+        ]);
+        for name in crate::secret_values::variable_names() {
+            verify.env_remove(name);
+        }
+        let output = match verify.output() {
             Ok(output) => output,
             Err(error) => {
                 let _ = crate::git::worktree_remove(worktree, &temp);
