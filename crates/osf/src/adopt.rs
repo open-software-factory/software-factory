@@ -32,6 +32,8 @@ pub const LANGUAGE_TASKS_COMPONENT: &str = "language-tasks";
 
 const REVIEW_CALLER_COMPONENT: &str = "review-caller";
 
+const PR_DOCTOR_CALLER_COMPONENT: &str = "pr-doctor-caller";
+
 /// What `osf adopt` and `osf adopt check` should do.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -89,6 +91,14 @@ const REVIEW_CALLER_FILES: &[ManagedFile] = &[ManagedFile {
     executable: false,
 }];
 
+const PR_DOCTOR_CALLER_FILES: &[ManagedFile] = &[ManagedFile {
+    path: ".github/workflows/osf-pr-doctor.yml",
+    template: include_str!("../assets/adoption/osf-pr-doctor.yml"),
+    marker_name: PR_DOCTOR_CALLER_COMPONENT,
+    style: CommentStyle::Hash,
+    executable: false,
+}];
+
 /// Every component this binary can adopt.
 pub const COMPONENTS: &[Component] = &[
     Component {
@@ -100,6 +110,11 @@ pub const COMPONENTS: &[Component] = &[
         id: REVIEW_CALLER_COMPONENT,
         version: 1,
         files: REVIEW_CALLER_FILES,
+    },
+    Component {
+        id: PR_DOCTOR_CALLER_COMPONENT,
+        version: 1,
+        files: PR_DOCTOR_CALLER_FILES,
     },
 ];
 
@@ -505,22 +520,21 @@ pub fn check(root: &Path, options: &Options) -> Result<CheckReport, String> {
     for component in selected {
         if let Some(manifest) = &recorded {
             if let Some(record) = manifest.components.get(component.id) {
-                let mut report =
-                    if component.id == REVIEW_CALLER_COMPONENT && !is_full_sha(&reference) {
-                        gaps.push(review_caller_gap(&reference));
-                        ComponentReport {
-                            id: component.id.to_string(),
-                            version: component.version,
-                            state: State::Drift,
-                            detail: Some(
-                                "the recorded factory ref is not a full commit SHA".to_string(),
-                            ),
-                            files: Vec::new(),
-                        }
-                    } else {
-                        let rendered = render_component(component, &reference)?;
-                        inspect_component(root, component, &rendered)?
-                    };
+                let mut report = if needs_full_sha(component) && !is_full_sha(&reference) {
+                    gaps.push(caller_gap(component, &reference));
+                    ComponentReport {
+                        id: component.id.to_string(),
+                        version: component.version,
+                        state: State::Drift,
+                        detail: Some(
+                            "the recorded factory ref is not a full commit SHA".to_string(),
+                        ),
+                        files: Vec::new(),
+                    }
+                } else {
+                    let rendered = render_component(component, &reference)?;
+                    inspect_component(root, component, &rendered)?
+                };
                 let recorded_version = record.get("version").and_then(toml::Value::as_integer);
                 if recorded_version != Some(i64::from(component.version)) {
                     report.state = State::Drift;
@@ -536,8 +550,8 @@ pub fn check(root: &Path, options: &Options) -> Result<CheckReport, String> {
                 components.push(not_adopted(component, "not recorded in .osf/adoption.toml"));
             }
         } else {
-            if component.id == REVIEW_CALLER_COMPONENT && !is_full_sha(&reference) {
-                gaps.push(review_caller_gap(&reference));
+            if needs_full_sha(component) && !is_full_sha(&reference) {
+                gaps.push(caller_gap(component, &reference));
                 components.push(not_adopted(
                     component,
                     "not adopted; the factory ref is not a full commit SHA",
@@ -638,8 +652,8 @@ pub fn apply(root: &Path, options: &Options) -> Result<ApplyReport, String> {
     let mut gaps = vec![language_gap(root)];
     let mut planned = Vec::new();
     for component in selected {
-        if component.id == REVIEW_CALLER_COMPONENT && !is_full_sha(&reference) {
-            gaps.push(review_caller_gap(&reference));
+        if needs_full_sha(component) && !is_full_sha(&reference) {
+            gaps.push(caller_gap(component, &reference));
             continue;
         }
         planned.push(plan_component(root, component, &reference)?);
@@ -826,11 +840,20 @@ fn marker_list() -> String {
     markers.join(", ")
 }
 
-fn review_caller_gap(reference: &str) -> Gap {
+fn needs_full_sha(component: &Component) -> bool {
+    component.id == REVIEW_CALLER_COMPONENT || component.id == PR_DOCTOR_CALLER_COMPONENT
+}
+
+fn caller_gap(component: &Component, reference: &str) -> Gap {
+    let caller = match component.id {
+        REVIEW_CALLER_COMPONENT => "review caller",
+        PR_DOCTOR_CALLER_COMPONENT => "pr-doctor caller",
+        other => other,
+    };
     Gap {
-        component: REVIEW_CALLER_COMPONENT.to_string(),
+        component: component.id.to_string(),
         detail: format!(
-            "the factory ref '{reference}' is not a full 40-character commit SHA; the review caller was not written"
+            "the factory ref '{reference}' is not a full 40-character commit SHA; the {caller} was not written"
         ),
     }
 }

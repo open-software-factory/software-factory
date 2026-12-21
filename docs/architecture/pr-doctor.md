@@ -126,9 +126,9 @@ The command never lets the builder merge, approve or force-push. It also never e
 
 ## Adoption sync gap
 
-osf has no adopt command today. An adopter copies the workflow files and pins the factory SHA by hand. [Adoption](../adoption.md) covers the builder and verifier apps. It does not cover the workflow files. Re-running adoption therefore does not update pr-doctor.yml, the plan command, or the pinned SHA. The gap is recorded as a follow-up in [the open questions](open-questions.md).
+`osf adopt --component pr-doctor-caller` owns the caller workflow `.github/workflows/osf-pr-doctor.yml`, its stable inputs and the pinned factory SHA; it never copies `pr-doctor.yml` into the adopter. [Adoption](../adoption.md) covers the builder and verifier apps and the adoption command. A pin that is not a full commit SHA is reported as a gap and the caller is not written. Re-running the component updates the caller and the pinned SHA together.
 
-The follow-up is an adopt or sync command that owns the workflow file, its input names, the pinned factory SHA and the command version. It must be idempotent and must show a diff before it writes. Until then, docs/development.md lists the manual steps, and the input names and meanings in this page are the stable contract. A change to an input name or meaning is a breaking change. Adding the required OSF-Doctor-Pass marker is a breaking change for existing callers that relied on osf rewriting the builder commit; a missing marker now stops the round without pushing.
+The input names and meanings in this page are the stable contract. A change to an input name or meaning is a breaking change. Adding the required OSF-Doctor-Pass marker is a breaking change for existing callers that relied on osf rewriting the builder commit; a missing marker now stops the round without pushing.
 
 ## Next slice
 

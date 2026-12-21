@@ -71,15 +71,26 @@ fn first_adopt_writes_every_component_and_the_manifest() {
     let workflow = read(&repo, ".github/workflows/osf-review.yml");
     assert!(workflow.contains(&format!("review-check.yml@{REF}")));
     assert!(workflow.contains("OSF_REVIEW_VERIFIER_APP_ID"));
+    let doctor = read(&repo, ".github/workflows/osf-pr-doctor.yml");
+    assert!(doctor.contains(&format!("pr-doctor.yml@{REF}")));
+    assert!(doctor.contains("OSF_BUILDER_APP_PRIVATE_KEY"));
+    assert!(doctor.contains("OSF_BUILDER_PROVIDER_CREDENTIAL"));
+    assert!(doctor.contains("OSF_BUILDER_APP_ID"));
+    assert!(doctor.contains(&format!("# osf:pr-doctor-caller:start version=1 ref={REF}")));
     let manifest = read(&repo, ".osf/adoption.toml");
     assert!(manifest.contains("[components.hooks]"));
     assert!(manifest.contains("[components.review-caller]"));
+    assert!(manifest.contains("[components.pr-doctor-caller]"));
     assert!(manifest.contains(&format!("ref = \"{REF}\"")));
     assert!(!manifest.contains("language-tasks"));
 
     assert_eq!(apply_component(&report, "hooks").state, State::Created);
     assert_eq!(
         apply_component(&report, "review-caller").state,
+        State::Created
+    );
+    assert_eq!(
+        apply_component(&report, "pr-doctor-caller").state,
         State::Created
     );
     let gap = report
@@ -171,6 +182,8 @@ fn an_update_preserves_text_outside_the_marker_and_moves_every_ref() {
     assert!(read(&repo, "scripts/install-osf-hooks.sh").contains(REF2));
     assert!(read(&repo, ".github/workflows/osf-review.yml")
         .contains(&format!("review-check.yml@{REF2}")));
+    assert!(read(&repo, ".github/workflows/osf-pr-doctor.yml")
+        .contains(&format!("pr-doctor.yml@{REF2}")));
 
     let report = check(&repo.dir, &Options::default()).expect("the check runs");
     assert!(!report.failed);
@@ -345,16 +358,96 @@ fn an_unknown_manifest_component_is_reported_and_preserved() {
     apply(&repo.dir, &options()).expect("the first adopt applies");
     let manifest_path = repo.dir.join(".osf/adoption.toml");
     let mut manifest = std::fs::read_to_string(&manifest_path).expect("the manifest reads");
-    manifest.push_str("\n[components.pr-doctor-caller]\nfiles = []\nversion = 1\n");
+    manifest.push_str("\n[components.future-component]\nfiles = []\nversion = 1\n");
     std::fs::write(&manifest_path, &manifest).expect("the unknown component writes");
 
     let report = check(&repo.dir, &Options::default()).expect("the check runs");
     assert!(report.failed);
     assert_eq!(
-        check_component(&report, "pr-doctor-caller").state,
+        check_component(&report, "future-component").state,
         State::Unsupported
     );
 
     apply(&repo.dir, &options()).expect("the adopt applies");
-    assert!(read(&repo, ".osf/adoption.toml").contains("[components.pr-doctor-caller]"));
+    assert!(read(&repo, ".osf/adoption.toml").contains("[components.future-component]"));
+}
+
+#[test]
+fn the_pr_doctor_caller_is_created_updated_and_detects_drift() {
+    let repo = repo_with_rust("adopt-pr-doctor-caller");
+    let first = apply(&repo.dir, &options()).expect("the first adopt applies");
+    assert_eq!(
+        apply_component(&first, "pr-doctor-caller").state,
+        State::Created
+    );
+    let path = repo.dir.join(".github/workflows/osf-pr-doctor.yml");
+    let generated = std::fs::read_to_string(&path).expect("the caller reads");
+    assert!(generated.contains("OSF_BUILDER_APP_PRIVATE_KEY"));
+    assert!(generated.contains("OSF_BUILDER_PROVIDER_CREDENTIAL"));
+    assert!(!generated.contains("OSF_REVIEW_"));
+
+    let mut next = options();
+    next.factory_ref = Some(REF2.to_string());
+    let second = apply(&repo.dir, &next).expect("the update applies");
+    assert_eq!(
+        apply_component(&second, "pr-doctor-caller").state,
+        State::Updated
+    );
+    let moved = read(&repo, ".github/workflows/osf-pr-doctor.yml");
+    assert!(moved.contains(&format!("pr-doctor.yml@{REF2}")));
+    assert!(!moved.contains(REF));
+
+    std::fs::write(
+        &path,
+        moved.replace("name: osf pr doctor", "name: drifted pr doctor"),
+    )
+    .expect("the drift writes");
+    let report = check(&repo.dir, &Options::default()).expect("the check runs");
+    assert!(report.failed);
+    assert_eq!(
+        check_component(&report, "pr-doctor-caller").state,
+        State::Drift
+    );
+}
+
+#[test]
+fn a_non_sha_ref_reports_the_pr_doctor_caller_as_a_gap() {
+    let repo = TempRepo::new("adopt-pr-doctor-caller-short-ref");
+    let mut short = options();
+    short.factory_ref = Some("main".to_string());
+    let report = apply(&repo.dir, &short).expect("the short ref applies other components");
+    let gap = report
+        .gaps
+        .iter()
+        .find(|gap| gap.component == "pr-doctor-caller")
+        .expect("the pr-doctor caller gap is reported");
+    assert!(
+        gap.detail.contains("full 40-character commit SHA"),
+        "{}",
+        gap.detail
+    );
+    assert!(!repo
+        .dir
+        .join(".github/workflows/osf-pr-doctor.yml")
+        .exists());
+
+    let clean = TempRepo::new("adopt-doctor-caller-recorded");
+    apply(&clean.dir, &options()).expect("the full SHA applies");
+    let check_report = check(
+        &clean.dir,
+        &Options {
+            factory_ref: Some("main".to_string()),
+            ..Options::default()
+        },
+    )
+    .expect("the check runs");
+    assert!(check_report.failed);
+    assert_eq!(
+        check_component(&check_report, "pr-doctor-caller").state,
+        State::Drift
+    );
+    assert!(check_report
+        .gaps
+        .iter()
+        .any(|gap| gap.component == "pr-doctor-caller"));
 }
