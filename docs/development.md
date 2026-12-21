@@ -799,7 +799,8 @@ builder or reviewer that is not enabled. A reviewer needs its own tool
 installed inside the development container, and the credential its
 `credential_env` entry names, the same as it would on a person's own
 machine. Run `osf agents list` to see every
-agent, with what `osf.toml` selects.
+agent, with what `osf.toml` selects. Run `osf jobs list` to see every named
+job, its entry point and which agents it is recorded as proven against.
 
 Decision 0016 prefers a reviewer's family to differ from the builder's own
 family.
