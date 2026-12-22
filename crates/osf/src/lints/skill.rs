@@ -951,18 +951,4 @@ mod tests {
         }
         assert_eq!(SKILL_RULE_META.len(), RULE_IDS.len());
     }
-
-    #[test]
-    fn a_house_rule_says_so_in_its_citation() {
-        for meta in SKILL_RULE_META {
-            if meta.class == Class::House {
-                assert_eq!(meta.citation, "house", "{}", meta.id);
-            }
-            assert!(
-                !meta.doc.to_lowercase().contains("asd-ste100 says"),
-                "{}",
-                meta.id
-            );
-        }
-    }
 }

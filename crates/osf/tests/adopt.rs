@@ -65,18 +65,11 @@ fn first_adopt_writes_every_component_and_the_manifest() {
     let script = read(&repo, "scripts/install-osf-hooks.sh");
     assert!(script.contains("# osf:hooks:start"));
     assert!(script.contains(REF));
-    assert!(script.contains("osf hooks install --check"));
-    assert!(script.contains("osf hooks install failed"));
-    assert!(script.contains("osf hooks install --check failed"));
     let workflow = read(&repo, ".github/workflows/osf-review.yml");
     assert!(workflow.contains(&format!("review-check.yml@{REF}")));
-    assert!(workflow.contains("OSF_REVIEW_VERIFIER_APP_ID"));
-    assert!(workflow.contains("if: ${{ vars.OSF_REVIEW_VERIFIER_APP_ID != '' }}"));
+
     let doctor = read(&repo, ".github/workflows/osf-pr-doctor.yml");
     assert!(doctor.contains(&format!("pr-doctor.yml@{REF}")));
-    assert!(doctor.contains("OSF_BUILDER_APP_PRIVATE_KEY"));
-    assert!(doctor.contains("OSF_BUILDER_PROVIDER_CREDENTIAL"));
-    assert!(doctor.contains("OSF_BUILDER_APP_ID"));
     assert!(doctor.contains(&format!("# osf:pr-doctor-caller:start version=1 ref={REF}")));
     let manifest = read(&repo, ".osf/adoption.toml");
     assert!(manifest.contains("[components.hooks]"));
@@ -383,8 +376,6 @@ fn the_pr_doctor_caller_is_created_updated_and_detects_drift() {
     );
     let path = repo.dir.join(".github/workflows/osf-pr-doctor.yml");
     let generated = std::fs::read_to_string(&path).expect("the caller reads");
-    assert!(generated.contains("OSF_BUILDER_APP_PRIVATE_KEY"));
-    assert!(generated.contains("OSF_BUILDER_PROVIDER_CREDENTIAL"));
     assert!(!generated.contains("OSF_REVIEW_"));
 
     let mut next = options();

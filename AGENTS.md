@@ -29,6 +29,10 @@ Everything in this repository is cross-platform, cross-operating-system, cross-s
 - Get a person's written approval, with a reason, recorded on the change, before a change makes a check catch fewer real problems. Never hide a real failure behind a suppression flag, an ignored error, or a narrowed scope with no reason given.
 - When a tool must run at a fixed moment, such as before a commit or a push, add it to the git hook or agent hook for that moment. Do not write it as a step in an `AGENTS.md` file or a skill.
 
+## Tests
+
+- Test behaviour, not implementation. Never write a low-value performative test that only mirrors the code or asserts that a string exists in a generated file. A test must fail for a real behavioural or contract regression, not for a harmless refactor.
+
 ## Act as the factory, never as its owner
 
 - Make every GitHub write as the factory app for the role: the builder app, `opensoftwarefactory-builder[bot]`, to push, open a pull request, file or edit an issue, reply, or resolve a thread, and the verifier app, `opensoftwarefactory-verifier[bot]`, to review. A write covers an issue, a comment, a review, a project field, and a push.
