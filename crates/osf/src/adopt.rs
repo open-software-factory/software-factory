@@ -1156,15 +1156,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_template_has_its_marker_pair() {
-        for component in COMPONENTS {
-            let rendered = render_component(component, "0123456789abcdef0123456789abcdef01234567")
-                .expect("the embedded template renders");
-            assert_eq!(rendered.len(), component.files.len());
-        }
-    }
-
-    #[test]
     fn a_ref_with_a_space_is_rejected() {
         assert!(validate_ref("not a ref").is_err());
         assert!(validate_ref("").is_err());

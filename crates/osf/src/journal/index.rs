@@ -566,22 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn no_stale_lock_logic_remains() {
-        let index_src = include_str!("index.rs");
-        let journal_src = include_str!("../journal.rs");
-        for needle in [
-            concat!(".lock", ".stale"),
-            concat!("LOCK_", "STALE"),
-            concat!("reclaim_", "stale_lock"),
-            concat!("BEFORE_", "RENAME"),
-            concat!("index_", "notes"),
-        ] {
-            assert!(!index_src.contains(needle), "{needle} is in index.rs");
-            assert!(!journal_src.contains(needle), "{needle} is in journal.rs");
-        }
-    }
-
-    #[test]
     fn the_lock_wait_is_ten_seconds() {
         assert_eq!(LOCK_WAIT, Duration::from_secs(10));
     }

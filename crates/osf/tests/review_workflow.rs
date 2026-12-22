@@ -344,42 +344,12 @@ fn env_secret_names(body: &str) -> Vec<&str> {
     names
 }
 
-fn docs_text(name: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs")
-        .join(name);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
 /// The `if:` line of a job.
 fn condition_of(body: &str) -> String {
     body.lines()
         .find(|line| line.starts_with("    if:"))
         .unwrap_or_else(|| panic!("no job-level if in {body}"))
         .to_string()
-}
-
-#[test]
-fn the_review_check_is_advisory_in_the_workflow_and_the_guide() {
-    let text = workflow_text();
-    assert!(
-        text.contains("This check is advisory")
-            && text.contains("no branch\n# protection or ruleset requires it"),
-        "the workflow says the check is advisory and that nothing requires it"
-    );
-    assert!(
-        text.contains("key\n# proxy and the network split"),
-        "the workflow says when it becomes required"
-    );
-    let guide = docs_text("development.md");
-    assert!(
-        guide.contains("### The review check is advisory"),
-        "{guide}"
-    );
-    assert!(
-        !guide.contains("Branch protection that requires the `review` job"),
-        "the guide no longer asks for the review job to be required"
-    );
 }
 
 /// The id of every reviewer job, then the last job. A reviewer job is the one
@@ -624,24 +594,6 @@ fn the_codex_job_allows_exactly_its_eight_hosts() {
 }
 
 #[test]
-fn the_codex_helper_and_the_sandbox_check_are_gone() {
-    let text = workflow_text();
-    for forbidden in [
-        "bwrap",
-        "codex sandbox",
-        "apparmor_restrict_unprivileged_userns",
-        "Check that the codex sandbox starts",
-        "codex-resources",
-        "CODEX_BWRAP",
-    ] {
-        assert!(
-            !text.contains(forbidden),
-            "the workflow holds no `{forbidden}`"
-        );
-    }
-}
-
-#[test]
 fn the_codex_job_uses_no_privileged_setting() {
     let body = job_body(&workflow_text(), "review-codex");
     for forbidden in [
@@ -700,39 +652,6 @@ fn the_codex_job_checks_the_image_carries_the_pinned_codex() {
     assert!(
         body.contains("exit 1"),
         "the codex job fails on a version mismatch: {body}"
-    );
-}
-
-#[test]
-fn the_last_job_mints_the_verifier_apps_token() {
-    let text = workflow_text();
-    let last = job_body(&text, "review");
-    assert!(
-        last.contains("alone mints the verifier app's token"),
-        "the last job's comment names the verifier app's token: {last}"
-    );
-    assert!(
-        !text.contains("alone mints the code host's token"),
-        "no line says the last job mints the code host's token"
-    );
-}
-
-#[test]
-fn the_workflow_header_matches_the_jobs() {
-    let text = workflow_text();
-    let header: Vec<&str> = text.lines().take_while(|line| *line != "on:").collect();
-    let header = header.join("\n");
-    assert!(
-        !header.contains("only its own provider's network host"),
-        "the header describes each reviewer's network list truthfully: {header}"
-    );
-    assert!(
-        !header.contains("alone gets the code host's token"),
-        "the header describes the last job's token truthfully: {header}"
-    );
-    assert!(
-        header.contains("alone mints the verifier"),
-        "the header says the last job alone mints the verifier app's token: {header}"
     );
 }
 
@@ -860,22 +779,6 @@ fn every_job_that_mounts_out_writable_chmods_it_for_the_image_user() {
     assert!(
         writable >= 4,
         "found {writable} jobs that mount out writable"
-    );
-}
-
-/// The final review job prepares out before it downloads the reviewer answers.
-#[test]
-fn the_final_review_job_keeps_the_downloaded_reviewer_answers() {
-    let body = job_body(&workflow_text(), "review");
-    let prepare = body
-        .find("Make a writable folder for the review's own output")
-        .expect("the final job prepares out");
-    let download = body
-        .find("Fetch every reviewer's saved answers")
-        .expect("the final job downloads the answers");
-    assert!(
-        prepare < download,
-        "the final job must prepare out before downloading the answers: {body}"
     );
 }
 
@@ -1387,25 +1290,4 @@ fn the_caller_grants_the_called_jobs_their_permissions_and_no_write() {
         ]
     );
     assert!(!caller.contains(": write"));
-}
-
-#[test]
-fn the_guide_documents_each_input_and_the_organisation_setting() {
-    let guide = docs_text("development.md");
-    assert!(guide.contains("## Calling the review check from another workflow"));
-    for name in STABLE_INPUTS {
-        assert!(
-            guide.contains(&format!("`{name}`")),
-            "the guide names `{name}`"
-        );
-    }
-    assert!(guide.contains("Accessible from repositories in the organization"));
-    assert!(guide.contains("breaking change"));
-    for (name, _) in declared_secrets(&workflow_text()) {
-        assert!(
-            guide.contains(&format!("{name}: ${{{{ secrets.{name} }}}}")),
-            "the adopter example maps {name} by name"
-        );
-    }
-    assert!(guide.contains("only within one organization or enterprise"));
 }

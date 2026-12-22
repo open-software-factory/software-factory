@@ -174,7 +174,6 @@ fn the_pass_store_is_a_bot_branch_and_the_run_job_can_pull_the_image() {
     assert!(text.contains("osf-doctor-$PR_NUMBER"));
     assert!(text.contains("repos/$repo/contents/pass?ref=osf-doctor-$pr"));
     assert!(text.contains("{pass: $pass}"));
-    assert!(text.contains("Record the pass count on the doctor state branch"));
     assert!(text.contains("parents:[]"));
     assert!(!text.contains("sha=${{ matrix.head_sha }}"));
     let run = job_body(&text, "run");

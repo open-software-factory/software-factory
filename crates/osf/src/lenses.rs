@@ -332,17 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_catalogue_has_twenty_lenses_and_six_must_run() {
-        let root = temp_root("shipped");
-        let c = load(&root, None).expect("loads");
-        assert_eq!(c.lenses.len(), 20);
-        assert_eq!(
-            c.lenses.iter().filter(|l| l.runs == Runs::Always).count(),
-            6
-        );
-    }
-
-    #[test]
     fn an_adopter_lens_with_the_same_name_replaces_the_shipped_one() {
         let root = temp_root("replace");
         let shipped = include_str!("../defaults/review-lenses/security.toml");

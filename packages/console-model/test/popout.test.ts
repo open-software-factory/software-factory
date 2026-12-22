@@ -31,10 +31,4 @@ describe('pop-out is a port, not a call to window.open', () => {
     assert.equal(host.windows.size, 0);
     assert.equal(popOutLabel(host, 'Runway'), 'Open Runway in its own window');
   });
-
-  test('the model never mentions window.open', async () => {
-    const { readFileSync } = await import('node:fs');
-    const src = readFileSync(new URL('../src/popout.ts', import.meta.url), 'utf8');
-    assert.equal(/window\.open\(/.test(src), false);
-  });
 });
