@@ -67,6 +67,7 @@ fn first_adopt_writes_every_component_and_the_manifest() {
     assert!(script.contains(REF));
     let workflow = read(&repo, ".github/workflows/osf-review.yml");
     assert!(workflow.contains(&format!("review-check.yml@{REF}")));
+
     let doctor = read(&repo, ".github/workflows/osf-pr-doctor.yml");
     assert!(doctor.contains(&format!("pr-doctor.yml@{REF}")));
     assert!(doctor.contains(&format!("# osf:pr-doctor-caller:start version=1 ref={REF}")));

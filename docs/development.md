@@ -1041,11 +1041,14 @@ base branch and a pull request cannot change it. Any other event fails the
 ```yaml
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 jobs:
   review:
+    # Skip until the verifier app is configured. Clearing this variable
+    # disables the review without editing this file.
+    if: ${{ vars.OSF_REVIEW_VERIFIER_APP_ID != '' }}
     permissions:
       contents: read
       packages: read
@@ -1054,13 +1057,21 @@ jobs:
     uses: <owner>/<repo>/.github/workflows/review-check.yml@<40-character SHA>
     with:
       osf-ref: <the same 40-character SHA>
+      runs-on: ${{ vars.OSF_REVIEW_RUNS_ON || '"ubuntu-latest"' }}
       verifier-app-id: ${{ vars.OSF_REVIEW_VERIFIER_APP_ID }}
+      allow-forks: ${{ vars.OSF_REVIEW_FORKS == 'true' }}
+      builder-family: ${{ vars.OSF_BUILDER_FAMILY }}
     secrets:
       OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY: ${{ secrets.OSF_REVIEW_VERIFIER_APP_PRIVATE_KEY }}
       OSF_REVIEW_OPENAI_API_KEY: ${{ secrets.OSF_REVIEW_OPENAI_API_KEY }}
       OSF_REVIEW_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.OSF_REVIEW_CLAUDE_CODE_OAUTH_TOKEN }}
       OSF_REVIEW_OPENCODE_API_KEY: ${{ secrets.OSF_REVIEW_OPENCODE_API_KEY }}
 ```
+
+The example reads four adopter variables. `OSF_REVIEW_RUNS_ON` holds
+the runner label as JSON. The job skips while `OSF_REVIEW_VERIFIER_APP_ID`
+is empty. `edited` is not a trigger because a description edit alone does
+not rerun the review.
 
 Map each secret by name, as above, and leave out the key of a reviewer that
 `[agents]` does not select. `secrets: inherit` passes every secret of the
