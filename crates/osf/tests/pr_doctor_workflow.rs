@@ -173,7 +173,7 @@ fn the_trigger_job_skips_a_human_stop_label() {
     let text = workflow_text();
     let trigger = job_body(&text, "trigger");
     assert!(trigger.contains("labels: [.labels[].name]"), "{trigger}");
-    assert!(trigger.contains("osf:doctor-stop"), "{trigger}");
+    assert!(trigger.contains("osf:pr-doctor-stop"), "{trigger}");
 }
 
 #[test]

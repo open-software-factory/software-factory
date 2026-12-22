@@ -514,10 +514,10 @@ fn stop(reads: &Reads) -> Option<Stop> {
     if pull_request
         .labels
         .iter()
-        .any(|label| label == "osf:doctor-stop")
+        .any(|label| label == "osf:pr-doctor-stop")
     {
         return Some(Stop::HumanStop {
-            reason: "the pull request carries the osf:doctor-stop label".to_string(),
+            reason: "the pull request carries the osf:pr-doctor-stop label".to_string(),
         });
     }
     if pull_request.draft {
@@ -625,7 +625,7 @@ fn next_action(blockers: &[Blocker], stop: Option<&Stop>) -> String {
                 "wait for the merge queue to finish, then run the plan again".to_string()
             }
             Stop::HumanStop { .. } => {
-                "the pull request carries the osf:doctor-stop label; remove it and run the plan again when a repair is wanted".to_string()
+                "the pull request carries the osf:pr-doctor-stop label; remove it and run the plan again when a repair is wanted".to_string()
             }
         };
     }
@@ -1070,7 +1070,7 @@ mod tests {
             .expect("the fixture is an object")
             .insert(
                 "labels".to_string(),
-                serde_json::json!([{"name": "osf:doctor-stop"}]),
+                serde_json::json!([{"name": "osf:pr-doctor-stop"}]),
             );
         let plan = plan_of(
             &value.to_string(),
@@ -1080,10 +1080,10 @@ mod tests {
         assert_eq!(
             plan.stop,
             Some(Stop::HumanStop {
-                reason: "the pull request carries the osf:doctor-stop label".to_string(),
+                reason: "the pull request carries the osf:pr-doctor-stop label".to_string(),
             })
         );
-        assert!(plan.next_action.contains("osf:doctor-stop"));
+        assert!(plan.next_action.contains("osf:pr-doctor-stop"));
     }
 
     #[test]

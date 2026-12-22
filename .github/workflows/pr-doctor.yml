@@ -185,8 +185,8 @@ jobs:
 
       # This read-only job chooses the pull requests the write job may repair.
       # It skips a head commit that already carries a doctor pass at the pass
-      # cap, drafts, closed and fork pull requests, and on a schedule a pull
-      # request with neither a conflict nor a doctor pass marker. It never mints
+      # cap, drafts, closed, labeled and fork pull requests, and on a schedule a
+      # pull request with neither a conflict nor a doctor pass marker. It never mints
       # a token and never writes.
       - name: Select the pull requests to repair
         id: select
@@ -215,8 +215,8 @@ jobs:
               return
             fi
             labels=$(printf '%s' "$info" | jq -r '.labels[]' 2>/dev/null || true)
-            if printf '%s\n' "$labels" | grep -qx 'osf:doctor-stop'; then
-              echo "pr-doctor: skipping pull request $pr: it carries the osf:doctor-stop label" >&2
+            if printf '%s\n' "$labels" | grep -qx 'osf:pr-doctor-stop'; then
+              echo "pr-doctor: skipping pull request $pr: it carries the osf:pr-doctor-stop label" >&2
               return
             fi
             pass=$(gh api "repos/$repo/contents/pass?ref=osf-doctor-$pr" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)
