@@ -61,7 +61,7 @@ It reads the journal for one pull request and prints the current round, the bloc
 - Plan does not read the journal. Status and run do. Run counts previous rounds from the journal and also from the head commit's OSF-Doctor-Pass trailer, so the pass cap still holds when the journal is not shared between CI jobs.
 - A checks or review-thread read that fails becomes a blocker. A pull request read that fails stops the command with an error. A clean plan never stands for "nothing was looked at".
 - A queued, running, skipped or cancelled check is never reported as passed.
-- Run makes one repair round per invocation. It does not wait for checks and review itself; the workflow triggers the next round. The token and cost cap, the allow-forks input, the human stop label and the required-check filter are not enforced yet.
+- Run makes one repair round per invocation. It does not wait for checks and review itself; the workflow triggers the next round. The token and cost cap, the allow-forks input and the required-check filter are not enforced yet.
 - Run's builder output parsing for session and cost is best effort: it reads generic JSON fields when the agent prints them and leaves them unset otherwise. It never claims a value it did not read.
 - In CI, the journal state directory is local to the job. The head commit marker and the `pass` file on a bot-owned orphan `osf-doctor-<number>` branch carry the pass count across runs. The branch shares no history with the code, the trigger reads that file with contents read, and the builder app still needs only contents write. A persistent journal between CI jobs needs a follow-up.
 - The pre-push check runs in a temporary worktree that carries the head code and the base configuration (osf.toml, .osf, .moon, moon.yml), so a builder edit cannot weaken its own checks.
@@ -107,7 +107,7 @@ A workflow_run trigger reads the workflow file from the default branch. A pull r
 | Token and cost cap | Run records any cost the builder reports in the journal. Enforcing a configured cap is not implemented yet. The plan spends no model tokens. |
 | No-progress stop | A builder that makes no commit stops the round without a push; a failed push is not retried. Comparing the same blockers across rounds is not implemented yet. |
 | Never merge, approve or force-push | The command, workflow and builder prompt never merge, approve or force-push. The builder runs with no code-host token and its prompt forbids push, merge and approve; the one push is without force. |
-| Human stop | The run stops on the plan's stop states and on non-repairable blockers. The label osf:doctor-stop is not read yet. A person's comment or label is never edited by the doctor. |
+| Human stop | A pull request carrying the osf:doctor-stop label stops before a repair, and the trigger does not select it. The doctor never edits a person's comment or label. |
 | Check truth | A check that did not run is a blocker or a wait. It is never a pass. |
 
 The plan command applies the draft, closed and merge-queue skips itself, so every caller gets the same answer.
@@ -132,4 +132,4 @@ The input names and meanings in this page are the stable contract. A change to a
 
 ## Next slice
 
-The remaining work is: a live end-to-end run with a real builder agent and token path (not claimed by this repository's tests); persisting the journal state between CI jobs; the token and cost cap; the no-progress stop that compares blockers across rounds; the human stop label; the allow-forks input with a scoped builder token; the required-check filter; and stopping a waiting round when an upstream workflow succeeds.
+The remaining work is: a live end-to-end run with a real builder agent and token path (not claimed by this repository's tests); persisting the journal state between CI jobs; the token and cost cap; the no-progress stop that compares blockers across rounds; the allow-forks input with a scoped builder token; the required-check filter; and stopping a waiting round when an upstream workflow succeeds.

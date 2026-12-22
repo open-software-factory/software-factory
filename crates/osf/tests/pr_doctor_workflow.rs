@@ -169,6 +169,14 @@ fn every_job_starts_with_harden_runner_and_every_action_is_pinned() {
     }
 }
 #[test]
+fn the_trigger_job_skips_a_human_stop_label() {
+    let text = workflow_text();
+    let trigger = job_body(&text, "trigger");
+    assert!(trigger.contains("labels: [.labels[].name]"), "{trigger}");
+    assert!(trigger.contains("osf:doctor-stop"), "{trigger}");
+}
+
+#[test]
 fn the_pass_store_is_a_bot_branch_and_the_run_job_can_pull_the_image() {
     let text = workflow_text();
     assert!(text.contains("osf-doctor-$PR_NUMBER"));

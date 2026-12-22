@@ -204,7 +204,7 @@ jobs:
           add_pr() {
             local pr="$1"
             local info head_sha state draft fork mergeable pass
-            info=$(gh api "repos/$repo/pulls/$pr" --jq '{pr: .number, head_sha: .head.sha, head_ref: .head.ref, head_repo: .head.repo.full_name, base_sha: .base.sha, fork: (.head.repo.full_name != .base.repo.full_name), state: .state, draft: .draft, mergeable: .mergeable}')
+            info=$(gh api "repos/$repo/pulls/$pr" --jq '{pr: .number, head_sha: .head.sha, head_ref: .head.ref, head_repo: .head.repo.full_name, base_sha: .base.sha, fork: (.head.repo.full_name != .base.repo.full_name), state: .state, draft: .draft, mergeable: .mergeable, labels: [.labels[].name]}')
             mergeable=$(gh pr view "$pr" --repo "$repo" --json mergeable --jq .mergeable)
             head_sha=$(printf '%s' "$info" | jq -r '.head_sha')
             state=$(printf '%s' "$info" | jq -r '.state')
@@ -212,6 +212,11 @@ jobs:
             fork=$(printf '%s' "$info" | jq -r '.fork')
             if [ "$state" != "open" ] || [ "$draft" = "true" ] || [ "$fork" = "true" ]; then
               echo "pr-doctor: skipping pull request $pr: state=$state draft=$draft fork=$fork" >&2
+              return
+            fi
+            labels=$(printf '%s' "$info" | jq -r '.labels[]' 2>/dev/null || true)
+            if printf '%s\n' "$labels" | grep -qx 'osf:doctor-stop'; then
+              echo "pr-doctor: skipping pull request $pr: it carries the osf:doctor-stop label" >&2
               return
             fi
             pass=$(gh api "repos/$repo/contents/pass?ref=osf-doctor-$pr" --jq '.content' 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null || true)

@@ -97,6 +97,8 @@ pub struct PullRequestState {
     /// The description, read only to find the linked issue. It is never
     /// printed and never treated as an instruction.
     pub body: String,
+    /// Label names on the pull request, used for the human stop label.
+    pub labels: Vec<String>,
 }
 
 /// One review thread on the pull request.
@@ -178,6 +180,7 @@ pub enum Stop {
     Draft { reason: String },
     Closed { state: String },
     MergeQueue { reason: String },
+    HumanStop { reason: String },
 }
 
 /// The issue the pull request names, or why none was found.
@@ -311,6 +314,17 @@ pub fn parse_pull_request(repo: &str, text: &str) -> Result<PullRequestState, Do
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let labels = obj
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("name").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(PullRequestState {
         repo: repo.to_string(),
         number,
@@ -323,6 +337,7 @@ pub fn parse_pull_request(repo: &str, text: &str) -> Result<PullRequestState, Do
         is_fork,
         head_sha,
         body,
+        labels,
     })
 }
 
@@ -496,6 +511,15 @@ fn stop(reads: &Reads) -> Option<Stop> {
             state: pull_request.state.clone(),
         });
     }
+    if pull_request
+        .labels
+        .iter()
+        .any(|label| label == "osf:doctor-stop")
+    {
+        return Some(Stop::HumanStop {
+            reason: "the pull request carries the osf:doctor-stop label".to_string(),
+        });
+    }
     if pull_request.draft {
         return Some(Stop::Draft {
             reason: "the pull request is a draft".to_string(),
@@ -600,6 +624,9 @@ fn next_action(blockers: &[Blocker], stop: Option<&Stop>) -> String {
             Stop::MergeQueue { .. } => {
                 "wait for the merge queue to finish, then run the plan again".to_string()
             }
+            Stop::HumanStop { .. } => {
+                "the pull request carries the osf:doctor-stop label; remove it and run the plan again when a repair is wanted".to_string()
+            }
         };
     }
     let Some(blocker) = blockers.first() else {
@@ -697,7 +724,9 @@ fn linked_text(item: &LinkedItem) -> String {
 #[must_use]
 pub fn stop_text(stop: &Stop) -> String {
     match stop {
-        Stop::Draft { reason } | Stop::MergeQueue { reason } => reason.clone(),
+        Stop::Draft { reason } | Stop::MergeQueue { reason } | Stop::HumanStop { reason } => {
+            reason.clone()
+        }
         Stop::Closed { state } => format!("the pull request is {state}"),
     }
 }
@@ -1030,6 +1059,31 @@ mod tests {
                 reason: "the pull request is in the merge queue".to_string()
             })
         );
+    }
+
+    #[test]
+    fn a_human_stop_label_stops_before_a_repair() {
+        let text = pr_json("OPEN", false, "MERGEABLE", "Issue: #12");
+        let mut value: Value = serde_json::from_str(&text).expect("the fixture parses");
+        value
+            .as_object_mut()
+            .expect("the fixture is an object")
+            .insert(
+                "labels".to_string(),
+                serde_json::json!([{"name": "osf:doctor-stop"}]),
+            );
+        let plan = plan_of(
+            &value.to_string(),
+            &checks_json(&[("ci", "SUCCESS", "pass")]),
+            &threads_json(&[], false),
+        );
+        assert_eq!(
+            plan.stop,
+            Some(Stop::HumanStop {
+                reason: "the pull request carries the osf:doctor-stop label".to_string(),
+            })
+        );
+        assert!(plan.next_action.contains("osf:doctor-stop"));
     }
 
     #[test]
