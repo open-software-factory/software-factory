@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: github.event.pull_request.head.repo.full_name == github.repository
 
-      - uses: git-town/action@670e1f4feb81fdef4226fc09deefe09018eb20d1
+      - uses: git-town/action@1010ec30e14a90c0caf389184ff0f524fe220936
         if: github.event.pull_request.head.repo.full_name == github.repository
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
