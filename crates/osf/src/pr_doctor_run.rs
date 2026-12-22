@@ -489,6 +489,7 @@ fn outcome_name(outcome: DoctorRunOutcome) -> &'static str {
 struct JournalView {
     started: bool,
     latest: Option<(String, DoctorRound)>,
+    last_pushed_blockers: Option<Vec<String>>,
     max_round: u32,
 }
 
@@ -502,6 +503,7 @@ fn read_journal_view(state_dir: &Path, repo: &str, pr: &str) -> Result<JournalVi
     let mut view = JournalView {
         started: false,
         latest: None,
+        last_pushed_blockers: None,
         max_round: 0,
     };
     for run in runs {
@@ -511,6 +513,9 @@ fn read_journal_view(state_dir: &Path, repo: &str, pr: &str) -> Result<JournalVi
             if let Payload::DoctorRound(round) = event.payload {
                 view.started = true;
                 view.max_round = view.max_round.max(round.round);
+                if round.head_commit.is_some() {
+                    view.last_pushed_blockers = Some(round.blockers.clone());
+                }
                 view.latest = Some((run.clone(), round));
             }
         }
@@ -812,7 +817,7 @@ fn builder_outcome(
 
 /// Performs one repair round for `req.repo`#`req.pr` and records it in the
 /// journal. The round stops before the builder for closed, merged, draft,
-/// merge-queue, fork, no-blocker, wait-only and pass-cap states.
+/// merge-queue, fork, no-blocker, wait-only, pass-cap and no-progress states.
 ///
 /// # Errors
 /// Returns an error when the plan or journal cannot be read, or the journal
@@ -908,6 +913,20 @@ pub fn run(req: &RunRequest<'_>, clients: &RunClients<'_>) -> Result<RunReport, 
             Some(name),
             model,
         );
+    }
+    if let Some(last_blockers) = &view.last_pushed_blockers {
+        if last_blockers == &blockers {
+            return simple_outcome(
+                req,
+                previous_rounds,
+                blockers,
+                "stopped before a repair round",
+                "no progress: the blockers are the same as the previous pushed round".to_string(),
+                DoctorRunOutcome::Blocked,
+                Some(name),
+                model,
+            );
+        }
     }
     let next_round = previous_rounds + 1;
     let Some(token) = clients
@@ -1845,6 +1864,96 @@ mod tests {
         );
         assert!(builder.requests.borrow().is_empty());
         assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 0);
+    }
+
+    #[test]
+    fn the_same_blockers_after_a_pushed_round_stop_without_a_new_builder_run() {
+        let dir = TempDir::new("osf-doctor-no-progress");
+        let mut gh = FakeGh::new("OPEN", false, false);
+        let worktree = FakeWorktree::new();
+        let builder = FakeBuilder::new(&worktree);
+        let identity = FakeIdentity::default();
+        let issues = FakeIssues;
+        {
+            let clients = RunClients {
+                gh: &gh,
+                issues: &issues,
+                builder: &builder,
+                identity: &identity,
+                worktree_ops: &worktree,
+                check: &FakeCheck,
+                builder_token: Some("token"),
+            };
+            let report = run(&req(&dir, 3), &clients).expect("the first round runs");
+            assert_eq!(report.outcome, DoctorRunOutcome::Completed);
+            assert!(report.pushed);
+        }
+        gh.pull_request = gh.pull_request.replace("\"old-head\"", "\"commit-1\"");
+        let clients = RunClients {
+            gh: &gh,
+            issues: &issues,
+            builder: &builder,
+            identity: &identity,
+            worktree_ops: &worktree,
+            check: &FakeCheck,
+            builder_token: Some("token"),
+        };
+        let report = run(&req(&dir, 3), &clients).expect("the second round stops");
+        assert_eq!(report.outcome, DoctorRunOutcome::Blocked);
+        assert!(!report.pushed);
+        assert_eq!(report.round, 1);
+        assert!(
+            report.stop_reason.contains("no progress"),
+            "{}",
+            report.stop_reason
+        );
+        let report = run(&req(&dir, 3), &clients).expect("the third round also stops");
+        assert_eq!(report.outcome, DoctorRunOutcome::Blocked);
+        assert_eq!(report.round, 1);
+        assert_eq!(builder.requests.borrow().len(), 1);
+        assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 1);
+    }
+
+    #[test]
+    fn different_blockers_after_a_pushed_round_run_the_builder_again() {
+        let dir = TempDir::new("osf-doctor-progress");
+        let mut gh = FakeGh::new("OPEN", false, false);
+        let worktree = FakeWorktree::new();
+        let builder = FakeBuilder::new(&worktree);
+        let identity = FakeIdentity::default();
+        let issues = FakeIssues;
+        {
+            let clients = RunClients {
+                gh: &gh,
+                issues: &issues,
+                builder: &builder,
+                identity: &identity,
+                worktree_ops: &worktree,
+                check: &FakeCheck,
+                builder_token: Some("token"),
+            };
+            let report = run(&req(&dir, 3), &clients).expect("the first round runs");
+            assert_eq!(report.outcome, DoctorRunOutcome::Completed);
+        }
+        gh.pull_request = gh.pull_request.replace("\"old-head\"", "\"commit-1\"");
+        gh.checks = serde_json::json!([
+            {"name": "ci2", "state": "FAILURE", "bucket": "fail"}
+        ])
+        .to_string();
+        let clients = RunClients {
+            gh: &gh,
+            issues: &issues,
+            builder: &builder,
+            identity: &identity,
+            worktree_ops: &worktree,
+            check: &FakeCheck,
+            builder_token: Some("token"),
+        };
+        let report = run(&req(&dir, 3), &clients).expect("the second round runs");
+        assert_eq!(report.outcome, DoctorRunOutcome::Completed);
+        assert_eq!(report.round, 2);
+        assert_eq!(builder.requests.borrow().len(), 2);
+        assert_eq!(worktree.state.lock().expect("lock").pushes.len(), 2);
     }
 
     #[test]
