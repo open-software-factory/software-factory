@@ -37,7 +37,7 @@ osf pr doctor run --pr N --repo owner/name [--max-rounds N] [--prior-rounds N] [
 
 --worktree defaults to the current repository root; --config-root defaults to the worktree and names the `osf.toml` whose `[agents]` selection picks the builder. The builder app token is read from `OSF_BUILDER_TOKEN`, or from `GH_TOKEN` or `GITHUB_TOKEN` when that is unset; a non-bot token or the workflow token is refused. `OSF_BUILDER_IDENTITY` optionally names the expected builder app login. One invocation does one repair round:
 
-1. Read the plan again, and stop before the builder for closed, merged, draft, human-stop, merge-queue, fork, no-blocker, wait-only and pass-cap states.
+1. Read the plan again, and stop before the builder for closed, merged, draft, human-stop, merge-queue, fork, no-blocker, wait-only, pass-cap and no-progress states.
 2. Select the builder from the `[agents]` table of `osf.toml` through the existing agents selection.
 3. Run the builder in the pull request head worktree with the blocker list, pull request state and linked issue text as data in the prompt.
 4. Require the builder to make at least one commit, each with exactly one Code-Generator trailer, no Co-Authored-By line and the OSF-Doctor-Pass: N marker, and require each new commit's author to be the builder app identity. A missing marker stops the round without pushing; osf does not rewrite the builder's commit.
@@ -105,7 +105,7 @@ A workflow_run trigger reads the workflow file from the default branch. A pull r
 | Self-trigger marker | Every doctor head commit carries the trailer OSF-Doctor-Pass: N; run requires it and stops without pushing when it is missing. The trigger job skips a head commit whose doctor pass is at or above the pass cap, including a doctor-pushed commit, so the pass cap bounds the repeat rounds. |
 | Pass cap | The max-passes input is passed as --max-rounds and bounds the cumulative rounds. The default is three. A round that changes nothing does not count as progress and stops without a push. |
 | Token and cost cap | Run records any cost the builder reports in the journal. Enforcing a configured cap is not implemented yet. The plan spends no model tokens. |
-| No-progress stop | A builder that makes no commit stops the round without a push; a failed push is not retried. Comparing the same blockers across rounds is not implemented yet. |
+| No-progress stop | A builder that makes no commit stops the round without a push; a failed push is not retried. A round that starts with the same blockers as the previous pushed round stops before the builder. |
 | Never merge, approve or force-push | The command, workflow and builder prompt never merge, approve or force-push. The builder runs with no code-host token and its prompt forbids push, merge and approve; the one push is without force. |
 | Human stop | A pull request carrying the osf:pr-doctor-stop label stops before a repair, and the trigger does not select it. The doctor never edits a person's comment or label. |
 | Check truth | A check that did not run is a blocker or a wait. It is never a pass. |
@@ -132,4 +132,4 @@ The input names and meanings in this page are the stable contract. A change to a
 
 ## Next slice
 
-The remaining work is: a live end-to-end run with a real builder agent and token path (not claimed by this repository's tests); persisting the journal state between CI jobs; the token and cost cap; the no-progress stop that compares blockers across rounds; the allow-forks input with a scoped builder token; the required-check filter; and stopping a waiting round when an upstream workflow succeeds.
+The remaining work is: a live end-to-end run with a real builder agent and token path (not claimed by this repository's tests); persisting the journal state between CI jobs; the token and cost cap; the allow-forks input with a scoped builder token; the required-check filter; and stopping a waiting round when an upstream workflow succeeds.
