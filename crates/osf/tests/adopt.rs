@@ -71,6 +71,7 @@ fn first_adopt_writes_every_component_and_the_manifest() {
     let workflow = read(&repo, ".github/workflows/osf-review.yml");
     assert!(workflow.contains(&format!("review-check.yml@{REF}")));
     assert!(workflow.contains("OSF_REVIEW_VERIFIER_APP_ID"));
+    assert!(workflow.contains("if: ${{ vars.OSF_REVIEW_VERIFIER_APP_ID != '' }}"));
     let doctor = read(&repo, ".github/workflows/osf-pr-doctor.yml");
     assert!(doctor.contains(&format!("pr-doctor.yml@{REF}")));
     assert!(doctor.contains("OSF_BUILDER_APP_PRIVATE_KEY"));
