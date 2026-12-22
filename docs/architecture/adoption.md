@@ -58,7 +58,7 @@ version = 2
 
 [components.review-caller]
 files = [".github/workflows/osf-review.yml"]
-version = 1
+version = 2
 
 [components.pr-doctor-caller]
 files = [".github/workflows/osf-pr-doctor.yml"]
@@ -137,13 +137,13 @@ Every generated block sits between two osf markers. Markdown uses HTML
 comments. A line-comment file uses `#` comments.
 
 ```markdown
-<!-- osf:hooks:start version=1 ref=<sha> -->
+<!-- osf:hooks:start version=2 ref=<sha> -->
 ...
 <!-- osf:hooks:end -->
 ```
 
 ```sh
-# osf:review-caller:start version=1 ref=<sha>
+# osf:review-caller:start version=2 ref=<sha>
 ...
 # osf:review-caller:end
 ```

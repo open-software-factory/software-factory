@@ -15,6 +15,9 @@ permissions:
 
 jobs:
   review:
+    # Skip until the verifier app is configured. Clearing this variable
+    # disables the review without editing this file.
+    if: ${{ vars.OSF_REVIEW_VERIFIER_APP_ID != '' }}
     permissions:
       contents: read
       packages: read

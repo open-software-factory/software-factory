@@ -108,7 +108,7 @@ pub const COMPONENTS: &[Component] = &[
     },
     Component {
         id: REVIEW_CALLER_COMPONENT,
-        version: 1,
+        version: 2,
         files: REVIEW_CALLER_FILES,
     },
     Component {
