@@ -37,7 +37,7 @@ osf pr doctor run --pr N --repo owner/name [--max-rounds N] [--prior-rounds N] [
 
 --worktree defaults to the current repository root; --config-root defaults to the worktree and names the `osf.toml` whose `[agents]` selection picks the builder. The builder app token is read from `OSF_BUILDER_TOKEN`, or from `GH_TOKEN` or `GITHUB_TOKEN` when that is unset; a non-bot token or the workflow token is refused. `OSF_BUILDER_IDENTITY` optionally names the expected builder app login. One invocation does one repair round:
 
-1. Read the plan again, and stop before the builder for closed, merged, draft, merge-queue, fork, no-blocker, wait-only, pass-cap and no-progress states.
+1. Read the plan again, and stop before the builder for closed, merged, draft, human-stop, merge-queue, fork, no-blocker, wait-only, pass-cap and no-progress states.
 2. Select the builder from the `[agents]` table of `osf.toml` through the existing agents selection.
 3. Run the builder in the pull request head worktree with the blocker list, pull request state and linked issue text as data in the prompt.
 4. Require the builder to make at least one commit, each with exactly one Code-Generator trailer, no Co-Authored-By line and the OSF-Doctor-Pass: N marker, and require each new commit's author to be the builder app identity. A missing marker stops the round without pushing; osf does not rewrite the builder's commit.
@@ -61,7 +61,7 @@ It reads the journal for one pull request and prints the current round, the bloc
 - Plan does not read the journal. Status and run do. Run counts previous rounds from the journal and also from the head commit's OSF-Doctor-Pass trailer, so the pass cap still holds when the journal is not shared between CI jobs.
 - A checks or review-thread read that fails becomes a blocker. A pull request read that fails stops the command with an error. A clean plan never stands for "nothing was looked at".
 - A queued, running, skipped or cancelled check is never reported as passed.
-- Run makes one repair round per invocation. It does not wait for checks and review itself; the workflow triggers the next round. The token and cost cap, the allow-forks input, the human stop label and the required-check filter are not enforced yet.
+- Run makes one repair round per invocation. It does not wait for checks and review itself; the workflow triggers the next round. The token and cost cap, the allow-forks input and the required-check filter are not enforced yet.
 - Run's builder output parsing for session and cost is best effort: it reads generic JSON fields when the agent prints them and leaves them unset otherwise. It never claims a value it did not read.
 - In CI, the journal state directory is local to the job. The head commit marker and the `pass` file on a bot-owned orphan `osf-doctor-<number>` branch carry the pass count across runs. The branch shares no history with the code, the trigger reads that file with contents read, and the builder app still needs only contents write. A persistent journal between CI jobs needs a follow-up.
 - The pre-push check runs in a temporary worktree that carries the head code and the base configuration (osf.toml, .osf, .moon, moon.yml), so a builder edit cannot weaken its own checks.
@@ -86,7 +86,7 @@ A composite action for common setup is allowed later. The workflow boundary stay
 
 | Trigger | Filter | What it does |
 |---|---|---|
-| pull_request_target | opened, synchronize, reopened, ready_for_review, edited | Plans the pull request. Drafts, closed pull requests and merge-queue entries stop in the plan. |
+| pull_request_target | opened, synchronize, reopened, ready_for_review, edited | Plans the pull request. Drafts, closed, labeled and merge-queue pull requests stop in the plan. |
 | workflow_run | the review workflow and the CI workflow complete | Plans on failure and selects a repair run on failure unless the head commit is at the pass cap. On success it does nothing yet; stopping a waiting round is a follow-up. |
 | push | the base branches, main first | Enumerates open pull requests with mergeable CONFLICTING, then plans each one. The code host has no conflict event. |
 | schedule | a fixed interval, every six hours in the first version | Sweeps for missed conflicts and stuck rounds: plans conflicts, and runs a repair round for open pull requests that conflict or carry a doctor pass marker below the cap. |
@@ -107,10 +107,10 @@ A workflow_run trigger reads the workflow file from the default branch. A pull r
 | Token and cost cap | Run records any cost the builder reports in the journal. Enforcing a configured cap is not implemented yet. The plan spends no model tokens. |
 | No-progress stop | A builder that makes no commit stops the round without a push; a failed push is not retried. A round that starts with the same blockers as the previous pushed round stops before the builder. |
 | Never merge, approve or force-push | The command, workflow and builder prompt never merge, approve or force-push. The builder runs with no code-host token and its prompt forbids push, merge and approve; the one push is without force. |
-| Human stop | The run stops on the plan's stop states and on non-repairable blockers. The label osf:doctor-stop is not read yet. A person's comment or label is never edited by the doctor. |
+| Human stop | A pull request carrying the osf:pr-doctor-stop label stops before a repair, and the trigger does not select it. The doctor never edits a person's comment or label. |
 | Check truth | A check that did not run is a blocker or a wait. It is never a pass. |
 
-The plan command applies the draft, closed and merge-queue skips itself, so every caller gets the same answer.
+The plan command applies the draft, closed, human-stop and merge-queue skips itself, so every caller gets the same answer.
 
 ## How the write path invokes the builder agent
 
@@ -132,4 +132,4 @@ The input names and meanings in this page are the stable contract. A change to a
 
 ## Next slice
 
-The remaining work is: a live end-to-end run with a real builder agent and token path (not claimed by this repository's tests); persisting the journal state between CI jobs; the token and cost cap; the human stop label; the allow-forks input with a scoped builder token; the required-check filter; and stopping a waiting round when an upstream workflow succeeds.
+The remaining work is: a live end-to-end run with a real builder agent and token path (not claimed by this repository's tests); persisting the journal state between CI jobs; the token and cost cap; the allow-forks input with a scoped builder token; the required-check filter; and stopping a waiting round when an upstream workflow succeeds.

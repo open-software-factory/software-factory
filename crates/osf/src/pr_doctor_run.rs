@@ -817,7 +817,7 @@ fn builder_outcome(
 
 /// Performs one repair round for `req.repo`#`req.pr` and records it in the
 /// journal. The round stops before the builder for closed, merged, draft,
-/// merge-queue, fork, no-blocker, wait-only, pass-cap and no-progress states.
+/// merge-queue, human-stop, fork, no-blocker, wait-only, pass-cap and no-progress states.
 ///
 /// # Errors
 /// Returns an error when the plan or journal cannot be read, or the journal
